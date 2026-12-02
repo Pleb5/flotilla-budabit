@@ -202,7 +202,7 @@
 
     try {
       embeddedIframeRef.contentWindow.postMessage(
-        {type: "budabit:call-auth", joinTicket: embeddedFrame.authTicket},
+        {type: "budabit-community-call:authTicket", joinTicket: embeddedFrame.authTicket},
         embeddedFrame.origin,
       )
     } catch {
@@ -707,11 +707,16 @@
         embeddedFrame &&
         embeddedIframeRef?.contentWindow &&
         event.source === embeddedIframeRef.contentWindow &&
-        event.origin === embeddedFrame.origin &&
-        event.data?.type === "budabit:call-auth-request"
+        event.origin === embeddedFrame.origin
       ) {
-        postEmbeddedAuthTicket()
-        return
+        if (event.data?.type === "budabit-community-call:ready") {
+          postEmbeddedAuthTicket()
+          return
+        }
+        if (event.data?.type === "budabit-community-call:left") {
+          closeEmbeddedFrame(true, "host")
+          return
+        }
       }
 
       const {kind, type, action} = event.data || {}
