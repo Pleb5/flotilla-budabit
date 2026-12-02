@@ -310,6 +310,12 @@ export type WidgetVisibilityRequest = {
   contextVersion: number
 }
 
+export type WidgetEmbeddedFrameRequest = {
+  url: string
+  title?: string
+  authTicket?: string
+}
+
 export type WidgetFrameState = {
   visibility: WidgetVisibility
   loaded: boolean
@@ -330,6 +336,8 @@ export type LoadedWidgetExtension = {
   /** Internal host callback for SDK ui:resize requests. */
   onResizeRequest?: (request: WidgetResizeRequest) => void
   onVisibilityRequest?: (request: WidgetVisibilityRequest) => void
+  onOpenEmbeddedFrame?: (request: WidgetEmbeddedFrameRequest) => void
+  onCloseEmbeddedFrame?: () => void
   /** Repository context when loaded for a specific repository */
   repoContext?: RepoContext
 }

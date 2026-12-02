@@ -1,5 +1,11 @@
 import {describe, expect, it} from "vitest"
-import {isAllowedExtensionOrigin, isSecureEmbeddableUrl, REPO_TAB_SANDBOX} from "./url-policy"
+import {
+  isAllowedExtensionOrigin,
+  isSecureEmbeddableUrl,
+  REPO_TAB_SANDBOX,
+  WIDGET_SRC_SANDBOX,
+  WIDGET_SRCDOC_SANDBOX,
+} from "./url-policy"
 
 describe("extension URL policy", () => {
   it("allows only explicit redirect origins and keeps popup sandbox restrictions", () => {
@@ -37,5 +43,14 @@ describe("extension URL policy", () => {
   it("blocks invalid or non-web URLs", () => {
     expect(isSecureEmbeddableUrl("not a url")).toBe(false)
     expect(isSecureEmbeddableUrl("javascript:alert(1)")).toBe(false)
+  })
+
+  it("enforces opaque origin on srcdoc widgets while letting popups escape sandbox", () => {
+    expect(WIDGET_SRCDOC_SANDBOX).not.toContain("allow-same-origin")
+    expect(WIDGET_SRCDOC_SANDBOX).toContain("allow-scripts")
+    expect(WIDGET_SRCDOC_SANDBOX).toContain("allow-popups")
+    expect(WIDGET_SRCDOC_SANDBOX).toContain("allow-popups-to-escape-sandbox")
+    expect(WIDGET_SRC_SANDBOX).toContain("allow-same-origin")
+    expect(WIDGET_SRC_SANDBOX).toContain("allow-popups-to-escape-sandbox")
   })
 })

@@ -87,6 +87,7 @@ export const getHostCapabilitySnapshot = ({
       "community.localMediaState": true,
       "widget.theme": true,
       "widget.visibility": true,
+      "widget.embeddedFrame": true,
     },
     limits: {
       nostrQueryEventsPerFilter: MAX_NOSTR_QUERY_LIMIT,

@@ -10,6 +10,16 @@ export const isAllowedExtensionOrigin = (entrypointOrigin: string, origin: strin
 export const REPO_TAB_SANDBOX =
   "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
 
+// Cross-origin HTTPS widget frames may open external links in normal tabs
+// without inheriting the widget's sandbox flags.
+export const WIDGET_SRC_SANDBOX =
+  "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-top-navigation-by-user-activation"
+
+// Content-addressed Blossom HTML blobs rendered via srcdoc MUST omit
+// allow-same-origin so the widget never inherits the host app's origin.
+export const WIDGET_SRCDOC_SANDBOX =
+  "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-top-navigation-by-user-activation"
+
 export const SECURE_EMBED_URL_REQUIREMENT = "Use HTTPS, or localhost HTTP for development."
 
 export const isLocalHttpUrl = (url: URL): boolean => LOCAL_HTTP_HOSTS.has(url.hostname)
