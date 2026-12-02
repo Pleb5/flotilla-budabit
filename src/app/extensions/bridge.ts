@@ -1852,6 +1852,60 @@ registerBridgeHandler("community:setMediaState", (payload, _ext, bridge) => {
   return bridge.communityMediaState(payload, true)
 })
 
+registerBridgeHandler("community:signCallAuth", async (payload, ext) => {
+  if (ext) console.log(`[bridge] community:signCallAuth from ${ext.id}`)
+  try {
+    if (!payload || typeof payload !== "object") {
+      throw new Error("Invalid payload: expected challenge, room, and hivetalkBase")
+    }
+    const challenge = typeof payload.challenge === "string" ? payload.challenge.trim() : ""
+    const room = typeof payload.room === "string" ? payload.room.trim() : ""
+    const rawOrigin = typeof payload.hivetalkBase === "string" ? payload.hivetalkBase.trim() : ""
+    if (!/^[0-9a-f]{32,128}$/i.test(challenge)) {
+      throw new Error("Invalid challenge nonce")
+    }
+    if (!/^[a-z0-9_-]{1,80}$/i.test(room)) {
+      throw new Error("Invalid call room ID")
+    }
+    let origin = ""
+    try {
+      const parsed = new URL(rawOrigin)
+      const local = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"
+      if (parsed.protocol === "https:" || (local && parsed.protocol === "http:")) {
+        origin = parsed.origin
+      }
+    } catch {}
+    if (!origin) {
+      throw new Error("Invalid HiveTalk origin")
+    }
+
+    assertExpectedScope(payload, ext, true)
+    const $signer = signer.get()
+    if (!$signer) {
+      throw new Error("No active signer available")
+    }
+    const event = {
+      kind: 27235,
+      created_at: Math.floor(Date.now() / 1000),
+      content: "",
+      tags: [
+        ["challenge", challenge],
+        ["room", room],
+        ["u", origin],
+      ],
+    }
+    const signed = await $signer.sign(event)
+    assertExpectedScope(payload, ext, true)
+    if (payload.expectedPubkey !== undefined && signed.pubkey !== payload.expectedPubkey) {
+      throw new Error("Signer returned a different account")
+    }
+    return {status: "ok", event: signed}
+  } catch (err: any) {
+    console.error("Error in community:signCallAuth bridge handler:", err)
+    return {error: err.message}
+  }
+})
+
 registerBridgeHandler("community:checkWriteCapabilities", async (payload, ext) => {
   if (ext) console.log(`[bridge] community:checkWriteCapabilities from ${ext.id}`, payload)
   try {
