@@ -9,7 +9,12 @@ import type {
   WidgetCommunitySlotType,
 } from "./types"
 import {getRepoAddress} from "./types"
-import {assertSecureEmbeddableUrl} from "./url-policy"
+import {
+  assertSecureEmbeddableUrl,
+  WIDGET_SRC_SANDBOX,
+  WIDGET_SRCDOC_SANDBOX,
+} from "./url-policy"
+import {extractBlossomHtmlHash, loadVerifiedBlossomWidgetHtml} from "./blossom-widget-loader"
 import {getWidgetLineId} from "./widget-identity"
 import {getHostCapabilitySnapshot} from "./host-capabilities"
 import {isInlineWidgetSlot} from "./widget-visibility"
@@ -384,17 +389,28 @@ class ExtensionRegistry {
     if (existing?.iframe) return existing
 
     const iframe = document.createElement("iframe")
-    iframe.sandbox.add("allow-scripts", "allow-same-origin")
     iframe.classList.add("extension-frame")
 
     const container = document.getElementById("flotilla-extension-container") ?? document.body
     container.appendChild(iframe)
 
+    let loadedAsOpaqueSrcdoc = false
     // Wait for iframe to load before attaching bridge
     try {
       for (const [index, appUrl] of appUrls.entries()) {
-        iframe.src = addCacheBuster(appUrl)
         try {
+          if (extractBlossomHtmlHash(appUrl)) {
+            const {html} = await loadVerifiedBlossomWidgetHtml(appUrl)
+            iframe.removeAttribute("src")
+            iframe.setAttribute("sandbox", WIDGET_SRCDOC_SANDBOX)
+            iframe.srcdoc = html
+            loadedAsOpaqueSrcdoc = true
+          } else {
+            iframe.removeAttribute("srcdoc")
+            iframe.setAttribute("sandbox", WIDGET_SRC_SANDBOX)
+            iframe.src = addCacheBuster(appUrl)
+            loadedAsOpaqueSrcdoc = false
+          }
           await this.waitForIframeLoad(iframe)
           break
         } catch (err) {
@@ -412,10 +428,13 @@ class ExtensionRegistry {
     }
 
     const {ExtensionBridge} = await import("./bridge")
-    const bridge = new ExtensionBridge(ext)
+    const effectiveExt: LoadedWidgetExtension = loadedAsOpaqueSrcdoc
+      ? {...ext, origin: "null"}
+      : ext
+    const bridge = new ExtensionBridge(effectiveExt, {allowOpaqueOrigin: true})
     bridge.attachHandlers(iframe.contentWindow)
 
-    const updated: LoadedWidgetExtension = {...ext, iframe, bridge}
+    const updated: LoadedWidgetExtension = {...effectiveExt, iframe, bridge}
     this.setExtension(updated)
 
     // Send lifecycle events after bridge is ready
