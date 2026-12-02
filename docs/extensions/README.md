@@ -177,18 +177,20 @@ _Last updated: 2026-06-27_
 
 ## Blossom-hosted widget artifacts
 
-Widget HTML uses normal Blossom uploads and the ordinary content-addressed URL in
-the returned descriptor. No separate publication request, client flag, or executable
-path is required. Each server records the uploader's current community Widget
-permission after the authenticated upload or mirror commits.
+Widget HTML uses normal BUD-01 Blossom uploads and the ordinary content-addressed URL in
+the returned descriptor (`/<sha256>.html`). No custom Blossom server logic, upload flag,
+or inline HTML server policy is required.
 
-The same URL displays sandboxed HTML while an approved owner retains the grant;
-otherwise it returns a download attachment. Missing or stale authority also
-downgrades delivery to attachment. Ordinary members can still store HTML under the
-usual upload rules, without obtaining permission to host executable pages.
+For content-addressed Blossom HTML URLs, `WidgetFrame` fetches the bytes over CORS,
+verifies their SHA-256 hash against the URL digest, enforces a 5 MiB size limit, and
+renders the document in an opaque-origin `srcdoc` iframe (`WIDGET_SRCDOC_SANDBOX`, which
+omits `allow-same-origin` and allows `allow-popups-to-escape-sandbox`). This works across
+standard Blossom servers even when they return `Content-Disposition: attachment` or strict
+sandbox CSP headers, while keeping every widget isolated from Budabit and from other
+widgets.
 
-The response CSP sandbox omits `allow-same-origin`. `WidgetFrame` adds its own
-iframe sandbox, supports the opaque-origin ready/init handshake, and binds bridge
-requests to the exact iframe window. Previously published `/widgets/<hash>.html`
-URLs remain server-side compatibility aliases. A signed widget manifest is still
-separate metadata; uploading bytes does not change an existing manifest automatically.
+Widgets that need to embed an external real-origin media surface (such as HiveTalk calls)
+can declare `["permission", "ui:openEmbeddedFrame"]` and ask `WidgetFrame` to mount a
+host-owned sibling iframe with visible origin chrome and declared media permissions.
+Ordinary non-Blossom HTTPS widget URLs continue to load via `<iframe src=...>` with
+`WIDGET_SRC_SANDBOX`.

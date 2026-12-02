@@ -4415,4 +4415,56 @@ describe("ExtensionBridge", () => {
     expect(JSON.stringify(log.mock.calls)).not.toContain("AbC%2F123")
     expect(mocks.load).toHaveBeenCalledWith(expect.objectContaining({relays: [relay]}))
   })
+
+  it("gates ui:openEmbeddedFrame behind permission and secure HTTPS URLs", async () => {
+    const {ExtensionBridge} = await import("./bridge")
+    const onOpenEmbeddedFrame = vi.fn()
+    const onCloseEmbeddedFrame = vi.fn()
+
+    const deniedExt = makeExtension({
+      widget: {permissions: []},
+      onOpenEmbeddedFrame,
+      onCloseEmbeddedFrame,
+    })
+    const deniedBridge = new ExtensionBridge(deniedExt as any, {allowOpaqueOrigin: true})
+
+    await expect(
+      sendBridgeRequest(deniedBridge, deniedExt, "ui:openEmbeddedFrame", {
+        url: "https://calls.budabit.club/join?room=test",
+      }),
+    ).resolves.toMatchObject({code: "CAPABILITY_NOT_AUTHORIZED"})
+    expect(onOpenEmbeddedFrame).not.toHaveBeenCalled()
+
+    const allowedExt = makeExtension({
+      widget: {permissions: ["ui:openEmbeddedFrame"]},
+      onOpenEmbeddedFrame,
+      onCloseEmbeddedFrame,
+    })
+    const allowedBridge = new ExtensionBridge(allowedExt as any, {allowOpaqueOrigin: true})
+
+    await expect(
+      sendBridgeRequest(allowedBridge, allowedExt, "ui:openEmbeddedFrame", {
+        url: "javascript:alert(1)",
+      }),
+    ).resolves.toMatchObject({code: "INVALID_EMBED_URL"})
+    expect(onOpenEmbeddedFrame).not.toHaveBeenCalled()
+
+    await expect(
+      sendBridgeRequest(allowedBridge, allowedExt, "ui:openEmbeddedFrame", {
+        url: "https://calls.budabit.club/join?room=test",
+        title: "Community Call",
+        authTicket: "ticket-123",
+      }),
+    ).resolves.toEqual({status: "ok"})
+    expect(onOpenEmbeddedFrame).toHaveBeenCalledWith({
+      url: "https://calls.budabit.club/join?room=test",
+      title: "Community Call",
+      authTicket: "ticket-123",
+    })
+
+    await expect(
+      sendBridgeRequest(allowedBridge, allowedExt, "ui:closeEmbeddedFrame", {}),
+    ).resolves.toEqual({status: "ok"})
+    expect(onCloseEmbeddedFrame).toHaveBeenCalledTimes(1)
+  })
 })

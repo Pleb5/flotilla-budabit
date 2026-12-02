@@ -7,11 +7,16 @@
     CommunityWidgetRuntimeContext,
     LoadedWidgetExtension,
     SmartWidgetEvent,
+    WidgetEmbeddedFrameRequest,
     WidgetResizeRequest,
     WidgetVisibilityRequest,
     WidgetFrameState,
   } from "@app/extensions/types"
   import {ExtensionBridge} from "@app/extensions/bridge"
+  import {
+    extractBlossomHtmlHash,
+    loadVerifiedBlossomWidgetHtml,
+  } from "@app/extensions/blossom-widget-loader"
   import {
     MAX_WIDGET_RESIZE_HEIGHT,
     getHostCapabilitySnapshot,
@@ -27,6 +32,8 @@
     isAllowedExtensionOrigin,
     isSecureEmbeddableUrl,
     SECURE_EMBED_URL_REQUIREMENT,
+    WIDGET_SRC_SANDBOX,
+    WIDGET_SRCDOC_SANDBOX,
   } from "@app/extensions/url-policy"
   import {theme} from "@app/util/theme"
   import WidgetPresentation from "./WidgetPresentation.svelte"
@@ -120,6 +127,14 @@
     ),
   )
   const appUrl = $derived(appUrls[appUrlIndex])
+  const blossomHash = $derived(extractBlossomHtmlHash(appUrl))
+  let verifiedSrcdoc = $state<string | undefined>(undefined)
+  let embeddedFrame = $state<
+    (WidgetEmbeddedFrameRequest & {origin: string; host: string}) | undefined
+  >(undefined)
+  let embeddedIframeRef: HTMLIFrameElement | undefined = $state()
+  let embeddedContainerRef: HTMLDivElement | undefined = $state()
+  let embeddedFullscreenError = $state("")
   const frameAllow = $derived.by(() => {
     const permissions = new Set(widget.permissions || [])
     // Widget artifacts can redirect to a CDN and contain nested call frames.
@@ -134,6 +149,7 @@
   })
   const frameSrc = $derived.by(() => {
     if (!appUrl) return ""
+    if (blossomHash) return ""
     if (loadAttempt <= 0) return appUrl
 
     const url = new URL(appUrl)
@@ -161,10 +177,59 @@
     bridgeExtension = undefined
   }
 
+  const closeEmbeddedFrame = (notifyWidget = false, reason: "user" | "host" = "host") => {
+    if (!embeddedFrame) return
+
+    embeddedFrame = undefined
+    embeddedFullscreenError = ""
+    if (notifyWidget) {
+      postBridgeEvent("ui:embeddedFrameClosed", {reason})
+    }
+  }
+
+  const openEmbeddedFrame = (request: WidgetEmbeddedFrameRequest) => {
+    const parsed = new URL(request.url)
+    embeddedFullscreenError = ""
+    embeddedFrame = {
+      ...request,
+      origin: parsed.origin,
+      host: parsed.host,
+    }
+  }
+
+  const postEmbeddedAuthTicket = () => {
+    if (!embeddedFrame?.authTicket || !embeddedIframeRef?.contentWindow) return
+
+    try {
+      embeddedIframeRef.contentWindow.postMessage(
+        {type: "budabit:call-auth", joinTicket: embeddedFrame.authTicket},
+        embeddedFrame.origin,
+      )
+    } catch {
+      // Ignore postMessage failures if embedded frame navigated away.
+    }
+  }
+
+  const toggleEmbeddedFullscreen = async () => {
+    embeddedFullscreenError = ""
+    try {
+      if (document.fullscreenElement === embeddedContainerRef) {
+        await document.exitFullscreen()
+      } else if (embeddedContainerRef?.requestFullscreen) {
+        await embeddedContainerRef.requestFullscreen()
+      } else {
+        throw new Error("Fullscreen unavailable")
+      }
+    } catch {
+      embeddedFullscreenError = "Browser fullscreen is unavailable here."
+    }
+  }
+
   const resetFrameStateForLoad = () => {
     clearContextPostTimer()
     loaded = false
     loadFailed = false
+    verifiedSrcdoc = undefined
     requestedHeight = undefined
     initSent = false
     lastCommunityContextKey = ""
@@ -172,6 +237,7 @@
     visibilityDecision = undefined
     visibilityDecisionKey = ""
     presentationTimedOut = false
+    closeEmbeddedFrame(false, "host")
     detachBridge()
   }
 
@@ -570,7 +636,9 @@
       const origin =
         readyOrigin && isAllowedWidgetOrigin(readyOrigin, iframeRef.contentWindow)
           ? readyOrigin
-          : getAppOrigin()
+          : blossomHash
+            ? "null"
+            : getAppOrigin()
       const ext: LoadedWidgetExtension = {
         type: "widget" as const,
         id: widgetLineId,
@@ -589,6 +657,8 @@
           : communityRuntimeContextProvider,
         onResizeRequest: resizable ? handleResizeRequest : undefined,
         ...(deferredVisibility ? {onVisibilityRequest: handleVisibilityRequest} : {}),
+        onOpenEmbeddedFrame: openEmbeddedFrame,
+        onCloseEmbeddedFrame: () => closeEmbeddedFrame(false, "host"),
       }
       bridgeExtension = ext
       bridge = new ExtensionBridge(ext, {allowOpaqueOrigin: true})
@@ -633,6 +703,17 @@
     if (!appUrl) return
 
     try {
+      if (
+        embeddedFrame &&
+        embeddedIframeRef?.contentWindow &&
+        event.source === embeddedIframeRef.contentWindow &&
+        event.origin === embeddedFrame.origin &&
+        event.data?.type === "budabit:call-auth-request"
+      ) {
+        postEmbeddedAuthTicket()
+        return
+      }
+
       const {kind, type, action} = event.data || {}
 
       if (kind === "app-loaded" || (type === "event" && action === "widget:ready")) {
@@ -660,8 +741,52 @@
   }
 
   $effect(() => {
-    const src = frameSrc
-    if (!src || loaded) {
+    const currentUrl = appUrl
+    const hash = blossomHash
+    const attempt = loadAttempt
+    if (!currentUrl || !hash) {
+      verifiedSrcdoc = undefined
+      return
+    }
+
+    const controller = new AbortController()
+    let active = true
+    verifiedSrcdoc = undefined
+
+    loadVerifiedBlossomWidgetHtml(currentUrl, {
+      signal: controller.signal,
+      bypassCache: attempt > 0,
+    })
+      .then(result => {
+        if (!active) return
+        verifiedSrcdoc = result.html
+      })
+      .catch(error => {
+        if (!active || controller.signal.aborted) return
+        logCommunityWidgetDebug("widget frame blossom srcdoc load failed", {
+          widgetId: widgetLineId,
+          appUrl: currentUrl,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        if (appUrlIndex < appUrls.length - 1) {
+          loaded = false
+          loadFailed = false
+          appUrlIndex += 1
+          return
+        }
+        loadFailed = true
+        clearLoadWatchdog()
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  })
+
+  $effect(() => {
+    const hasTarget = Boolean(frameSrc || blossomHash)
+    if (!hasTarget || loaded || loadFailed) {
       clearLoadWatchdog()
       return
     }
@@ -719,6 +844,22 @@
     }
   })
 
+  let lastEmbeddedCommunityAddress = ""
+
+  $effect(() => {
+    const address = getCommunityContext()?.definitionAddress || ""
+    if (lastEmbeddedCommunityAddress && address && address !== lastEmbeddedCommunityAddress) {
+      closeEmbeddedFrame(true, "host")
+    }
+    lastEmbeddedCommunityAddress = address
+  })
+
+  $effect(() => {
+    if (!surfaceVisible && embeddedFrame) {
+      closeEmbeddedFrame(true, "host")
+    }
+  })
+
   $effect(() => {
     const key = getCommunityContextKey()
     const communityContext = getCommunityContext()
@@ -753,6 +894,7 @@
     clearLoadWatchdog()
     clearContextPostTimer()
     if (themePostFrame !== undefined) cancelAnimationFrame(themePostFrame)
+    closeEmbeddedFrame(false, "host")
     bridge?.post("widget:unmounting", {timestamp: Date.now()})
     detachBridge()
   })
@@ -768,6 +910,7 @@
     class={`relative overflow-hidden bg-transparent ${className}`}
     data-widget-visibility={visibility}
     data-widget-state={presentationFailed ? "error" : presentationReady ? "ready" : "loading"}
+    data-widget-has-embedded-frame={embeddedFrame ? "true" : undefined}
     aria-busy={surfaceVisible && !presentationReady && !presentationFailed}
     style={frameWrapperStyle}>
     {#if surfaceVisible && (!presentationReady || presentationFailed)}
@@ -809,7 +952,23 @@
         {/if}
       </div>
     {/if}
-    {#if appUrl}
+    {#if blossomHash}
+      {#if verifiedSrcdoc}
+        <iframe
+          bind:this={iframeRef}
+          srcdoc={verifiedSrcdoc}
+          title={widget.content || widget.identifier}
+          class={frameClass}
+          style={`background: transparent; ${!surfaceVisible ? `height: ${Math.max(minHeight, 220)}px; visibility: hidden;` : ""}`}
+          inert={!surfaceVisible || !presentationReady || presentationFailed}
+          aria-hidden={!surfaceVisible || !presentationReady || presentationFailed}
+          allow={frameAllow}
+          allowtransparency={true}
+          sandbox={WIDGET_SRCDOC_SANDBOX}
+          onload={onIframeLoad}
+          onerror={onIframeError}></iframe>
+      {/if}
+    {:else if appUrl}
       <iframe
         bind:this={iframeRef}
         src={frameSrc}
@@ -820,9 +979,48 @@
         aria-hidden={!surfaceVisible || !presentationReady || presentationFailed}
         allow={frameAllow}
         allowtransparency={true}
-        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation-by-user-activation"
+        sandbox={WIDGET_SRC_SANDBOX}
         onload={onIframeLoad}
         onerror={onIframeError}></iframe>
     {/if}
   </div>
+  {#if embeddedFrame && surfaceVisible}
+    <div
+      bind:this={embeddedContainerRef}
+      data-widget-embedded-surface="true"
+      class="mt-2 flex flex-col overflow-hidden rounded-xl border border-base-300 bg-neutral text-neutral-content">
+      <div class="flex flex-wrap items-center gap-2 border-b border-white/10 bg-black/80 px-3 py-2 text-xs">
+        <button
+          type="button"
+          class="btn btn-xs btn-outline border-white/25 text-white hover:bg-white/10"
+          onclick={toggleEmbeddedFullscreen}>
+          Full screen call
+        </button>
+        <button
+          type="button"
+          class="btn btn-xs btn-outline border-white/25 text-white hover:bg-white/10"
+          onclick={() => closeEmbeddedFrame(true, "user")}>
+          Leave call
+        </button>
+        <span class="ml-auto truncate opacity-75" title={embeddedFrame.url}>
+          {embeddedFrame.title ? `${embeddedFrame.title} · ` : ""}{embeddedFrame.host}
+        </span>
+      </div>
+      {#if embeddedFullscreenError}
+        <div class="bg-warning/20 px-3 py-1 text-xs text-warning-content">
+          {embeddedFullscreenError}
+        </div>
+      {/if}
+      <iframe
+        bind:this={embeddedIframeRef}
+        src={embeddedFrame.url}
+        title={embeddedFrame.title || embeddedFrame.host}
+        allow={frameAllow}
+        allowfullscreen
+        referrerpolicy="no-referrer"
+        onload={postEmbeddedAuthTicket}
+        class="w-full flex-1 border-0 bg-black"
+        style="height: clamp(460px, 65vw, 720px);"></iframe>
+    </div>
+  {/if}
 </WidgetPresentation>

@@ -73,7 +73,7 @@ import {
 } from "./extension-subscriptions"
 import {queryExtensionRelays} from "./nostr-query"
 import {accessExtensionStorage} from "./storage-concurrency"
-import {isAllowedExtensionOrigin} from "./url-policy"
+import {isAllowedExtensionOrigin, isSecureEmbeddableUrl} from "./url-policy"
 import {BoundedRefreshCache} from "./bounded-refresh-cache"
 import {validateWidgetVisibilityRequest} from "./widget-visibility"
 import {
@@ -608,7 +608,8 @@ export class ExtensionBridge {
       action === "repo:listFiles" ||
       action === "repo:getFile" ||
       action === "ui:openProfile" ||
-      action === "ui:notify"
+      action === "ui:notify" ||
+      action === "ui:openEmbeddedFrame"
     return privileged
   }
 
@@ -2706,6 +2707,35 @@ registerBridgeHandler("ui:setVisibility", (payload, ext) => {
   }
   const request = validateWidgetVisibilityRequest(payload, runtime.communityContext)
   ext.onVisibilityRequest(request)
+  return {status: "ok"}
+})
+
+registerBridgeHandler("ui:openEmbeddedFrame", (payload, ext) => {
+  if (!ext.onOpenEmbeddedFrame) {
+    throw Object.assign(new Error("This surface does not support host-owned embedded frames"), {
+      code: "UNSUPPORTED_CAPABILITY",
+    })
+  }
+  const url = typeof payload?.url === "string" ? payload.url.trim() : ""
+  if (!isSecureEmbeddableUrl(url)) {
+    throw Object.assign(new Error("Embedded frame URL must use HTTPS or localhost HTTP"), {
+      code: "INVALID_EMBED_URL",
+    })
+  }
+  const title =
+    typeof payload?.title === "string" && payload.title.trim()
+      ? payload.title.trim().slice(0, 120)
+      : undefined
+  const authTicket =
+    typeof payload?.authTicket === "string" && payload.authTicket.trim()
+      ? payload.authTicket.trim().slice(0, 512)
+      : undefined
+  ext.onOpenEmbeddedFrame({url, title, authTicket})
+  return {status: "ok"}
+})
+
+registerBridgeHandler("ui:closeEmbeddedFrame", (_payload, ext) => {
+  ext.onCloseEmbeddedFrame?.()
   return {status: "ok"}
 })
 
