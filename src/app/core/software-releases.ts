@@ -1,9 +1,8 @@
 import {nip19} from "nostr-tools"
 import type {Filter, TrustedEvent} from "@welshman/util"
-import type {RepoAnnouncementEvent} from "@nostr-git/core/events"
 import {queryExtensionRelays} from "@app/extensions/nostr-query"
 import {deletionDeletesEvent} from "@app/core/deletion-rules"
-import {getRepoMaintainers} from "@app/core/repo-authority"
+import {loadConfirmedMaintainers} from "@app/core/repo-confirmed-maintainers"
 import {
   coordinate,
   replacements,
@@ -79,6 +78,10 @@ export type RepoSoftwareCatalog = {
   /** Relays that failed, timed out or overflowed a page of applications or releases. */
   incompleteRelays: string[]
   partial: boolean
+  /** Confirmed (reciprocal) maintainers: the only release authority. */
+  maintainers: string[]
+  /** Listed but unconfirmed maintainers, whose applications and releases are not shown. */
+  invitedMaintainers: string[]
 }
 
 export const softwareReleaseNaddr = (event: TrustedEvent, relays: string[] = []) =>
@@ -105,13 +108,10 @@ const tagValues = (event: Event, name: string) => [
  * docs/software-releases.md.
  */
 
-/** Current repository coordinates: one per maintainer of this repository identifier. */
-export const repositoryCoordinates = (identifier: string, maintainers: string[]) =>
-  identifier ? maintainers.map(pubkey => `30617:${pubkey}:${identifier}`) : []
-
 /**
- * A trusted, linked application: `d` and `name`, signed by a current maintainer, with an `a`
- * tag naming a current repository coordinate. Neither reference links by `repository` URL.
+ * A trusted, linked application: `d` and `name`, signed by a confirmed maintainer, with an `a`
+ * tag naming a confirmed maintainer's repository coordinate (`repo-confirmed-maintainers.ts`).
+ * Neither reference links an application by its `repository` URL.
  */
 export const isLinkedApplication = (
   event: Event,
@@ -173,15 +173,12 @@ export const featuredReleases = (releases: SoftwareReleaseSummary[]) => {
 /**
  * Assets fetched by the exact IDs a trusted release endorses, signed by the release author, with
  * valid `i`, `m`, `x` and `version` (`parseAsset`) and an optional application `a` that must name
- * the release's application (both references). BudaBit is stricter than ngit here: like the
- * shared release-link resolver, it also requires the asset `i` and `version` to equal the
- * release's, where ngit treats them as independent (docs/software-releases.md).
+ * the release's application. As in GitWorkshop `castAssets` and ngit `validate_assets`, asset
+ * `i` and `version` are independent of the application and release.
  */
 export const acceptReleaseAssets = (
   release: Event,
   application: Event,
-  appId: string,
-  version: string,
   assets: Event[],
   deleted: (event: Event) => boolean,
 ) => {
@@ -198,8 +195,6 @@ export const acceptReleaseAssets = (
         ids.includes(event.id) &&
         !deleted(event) &&
         event.pubkey === release.pubkey &&
-        tag(event, "i") === appId &&
-        tag(event, "version") === version &&
         (!links.length || (links.length === 1 && links[0] === coordinate(application)))
       )
     })
@@ -212,10 +207,10 @@ export const acceptReleaseAssets = (
 /**
  * Discover a repository's NIP-82 applications, releases and featured assets.
  *
- * Authority comes only from signatures, the announcement's maintainers, the application's `a`
- * link to a current repository coordinate and release/application author identity. Relays are
- * the announcement's `relays` plus the caller's verified community relays; unlike GitWorkshop,
- * no Zapstore relay, publisher outbox or Blossom server is added by default.
+ * Authority comes only from signatures, the confirmed (reciprocal) maintainers, the
+ * application's `a` link to a confirmed maintainer's coordinate and release/application author
+ * identity. Relays are the announcement's `relays` plus the caller's verified community relays;
+ * unlike GitWorkshop, no Zapstore relay, publisher outbox or Blossom server is added by default.
  */
 export async function loadRepoSoftwareCatalog(
   announcement: TrustedEvent,
@@ -225,7 +220,6 @@ export async function loadRepoSoftwareCatalog(
 ): Promise<RepoSoftwareCatalog | null> {
   const repo = verifiedEvent(announcement)
   if (!repo || repo.kind !== 30617) return null
-  const maintainers = getRepoMaintainers(repo as RepoAnnouncementEvent)
   const repoRelays = normalizeRelays(
     repo.tags.filter(t => t[0] === "relays").flatMap(t => t.slice(1)),
   )
@@ -239,8 +233,10 @@ export async function loadRepoSoftwareCatalog(
     communityRelays: community,
     incompleteRelays: [],
     partial: false,
+    maintainers: [],
+    invitedMaintainers: [],
   }
-  if (!relays.length || !maintainers.length) return catalog
+  if (!relays.length) return catalog
 
   const seenOn = new Map<string, string[]>()
   const incomplete = new Set<string>()
@@ -274,7 +270,13 @@ export async function loadRepoSoftwareCatalog(
     return [...events.values()]
   }
 
-  const repoCoordinates = repositoryCoordinates(tag(repo, "d") || "", maintainers)
+  // Only confirmed (reciprocal) maintainers hold release authority; invited ones do not.
+  const graph = await loadConfirmedMaintainers(repo, filter => read(filter))
+  const maintainers = graph.confirmed
+  const repoCoordinates = graph.coordinates
+  catalog.maintainers = maintainers
+  catalog.invitedMaintainers = graph.invited
+  if (!maintainers.length) return finish()
 
   // The references filter applications by `#a`; reading the maintainers' whole namespace instead
   // lets a newer revision that drops the link revoke it. The same link rule is then applied.
@@ -378,14 +380,7 @@ export async function loadRepoSoftwareCatalog(
       if (!application) continue
       catalog.assets.set(
         release.event.id,
-        acceptReleaseAssets(
-          release.event,
-          application,
-          entry.application.appId,
-          release.version,
-          assetEvents,
-          assetDeleted,
-        ),
+        acceptReleaseAssets(release.event, application, assetEvents, assetDeleted),
       )
     }
   }
