@@ -25,7 +25,9 @@
     Settings as SettingsIcon,
     ChevronLeft,
     Home,
+    Package,
   } from "@lucide/svelte"
+  import {SOFTWARE_RELEASES_SEGMENT} from "@app/core/software-releases"
   import ExtensionIcon from "@app/components/ExtensionIcon.svelte"
   import {navigating, page} from "$app/stores"
   import PageContent from "@src/lib/components/PageContent.svelte"
@@ -792,6 +794,8 @@
     for (const [widgetId, widget] of Object.entries(settings.installed.widget || {})) {
       if (enabledIds.includes(widgetId) && widget.slot?.type === "repo-tab") {
         const routeSegment = normalizeRepoTabExtensionPath(widget.slot.path) || widgetId
+        // The native Releases tab links its maintainers to the releases extension instead.
+        if (routeSegment === SOFTWARE_RELEASES_SEGMENT) continue
         // Use iconUrl, but fall back to LayoutGrid for known broken URLs
         let icon = widget.iconUrl
         if (icon && icon.includes("budabit.dev")) {
@@ -4046,6 +4050,17 @@
             {activeTab}>
             {#snippet icon()}
               <GitCommit class="h-4 w-4" />
+            {/snippet}
+          </RepoTab>
+          <RepoTab
+            tabValue={SOFTWARE_RELEASES_SEGMENT}
+            label="Releases"
+            href={`${basePath}/${SOFTWARE_RELEASES_SEGMENT}`}
+            pending={isRepoTabPending(`${basePath}/${SOFTWARE_RELEASES_SEGMENT}`)}
+            onNavigateIntent={handleRepoTabNavigateIntent}
+            {activeTab}>
+            {#snippet icon()}
+              <Package class="h-4 w-4" />
             {/snippet}
           </RepoTab>
           {#if isOwnedRepo}
