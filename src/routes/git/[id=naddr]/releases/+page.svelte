@@ -55,11 +55,11 @@
   let revision = $state(0)
 
   const basePath = $derived(`/git/${$page.params.id}`)
-  const maintainers = $derived(repo.repoEvent ? getRepoMaintainers(repo.repoEvent) : [])
 
-  // Publishing stays in the Releases extension; this tab is its single navigation entry.
+  // Publishing stays in the Releases extension; this tab is its single navigation entry. Only
+  // confirmed maintainers hold release authority, so invited ones are not offered the action.
   const publishHref = $derived.by(() => {
-    if (!$pubkey || !maintainers.includes($pubkey)) return ""
+    if (!$pubkey || !catalog?.maintainers.includes($pubkey)) return ""
     const settings = $effectiveExtensionSettings
     for (const [id, widget] of Object.entries(settings.installed.widget || {})) {
       if (!settings.enabled.includes(id) || widget.slot?.type !== "repo-tab") continue
@@ -337,9 +337,17 @@
       <summary class="cursor-pointer select-none">How releases are found</summary>
       <div class="mt-1 flex flex-col gap-1">
         <p>
-          Shows NIP-82 applications signed by this repository's maintainers and linked to this
-          repository, with their releases and files.
+          Shows NIP-82 applications signed by this repository's confirmed maintainers and linked to
+          this repository, with their releases and files.
         </p>
+        {#if catalog.invitedMaintainers.length}
+          <p>
+            {catalog.invitedMaintainers.length === 1
+              ? "1 listed maintainer has"
+              : `${catalog.invitedMaintainers.length} listed maintainers have`} not confirmed by announcing
+            this repository, so their releases are not shown.
+          </p>
+        {/if}
         <p>Repository relays: {hostList(catalog.repoRelays) || "none"}</p>
         <p>Community relays: {hostList(catalog.communityRelays) || "none selected"}</p>
       </div>

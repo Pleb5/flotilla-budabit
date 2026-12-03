@@ -32,10 +32,25 @@ Both commits matched their maintainer-signed kind 30618 state on `wss://relay.ng
 These rules apply to the tab and to release pages except where noted under
 [Differences](#differences-from-the-references).
 
-- **Repository coordinates:** `30617:<maintainer>:<d>` for the announcement's owner and each
-  maintainer it declares.
-- **Application (32267):** has `d` and `name`; its author is a maintainer; and an `a` tag names a
-  current repository coordinate. A matching `repository` URL alone does not link it.
+- **Maintainers:** only _confirmed_ maintainers hold release authority
+  (`src/app/core/repo-confirmed-maintainers.ts`; ngit `src/lib/repo_ref.rs`
+  `confirmed_maintainers`, GitWorkshop `src/lib/nip34-maintainer-model.ts`):
+  - **Declared maintainers:** active indexed `M`/`m` role tags supersede the deprecated
+    `maintainers` tag. An author absent from every role tag is implicitly a maintainer. An
+    invalid legacy pubkey invalidates the announcement.
+  - **Candidates:** the breadth-first closure from the selected announcement's author over the
+    maintainers that same-identifier announcements declare.
+  - **Seed:** the selected author, or the terminal self-`M` of an explicit lead path. Conflicting
+    or cyclic leads seed nobody.
+  - **Confirmation:** a candidate is confirmed only when a confirmed member's announcement lists
+    them _and_ their own announcement lists a confirmed member.
+  - **Exclusions:** authors whose own role entries hold no active `M`/`m`, and announcements
+    deleted by kind 5.
+  - **Invited maintainers:** listed but not reciprocated. They authorize nothing; the tab only
+    counts them.
+- **Repository coordinates:** `30617:<confirmed maintainer>:<d>`.
+- **Application (32267):** has `d` and `name`; its author is a confirmed maintainer; and an `a`
+  tag names a repository coordinate. A matching `repository` URL alone does not link it.
 - **Release (30063):**
   - signed by the application's author;
   - has `i`, `version`, `d` = `<i>@<version>`, a non-empty `c` and at least one hex `e`;
@@ -43,7 +58,8 @@ These rules apply to the tab and to release pages except where noted under
     Without one, the release belongs to its author's application `i`.
 - **Asset (3063):**
   - read only by the exact `e` IDs of a trusted release, and signed by the release author;
-  - valid `i`, `m`, hex `x` and `version`;
+  - valid `i`, `m`, hex `x` and `version`; these are independent of the application's and
+    release's (ngit `validate_assets`, GitWorkshop `castAssets`);
   - an optional application `a` must name the release's application;
   - a `url`, if present, must be HTTPS.
 - **Revisions:** the newest revision of each address wins (`created_at`, then the lowest ID). An
@@ -60,7 +76,10 @@ These rules apply to the tab and to release pages except where noted under
 - **Relays:** the announcement's `relays` plus the `r` relays of the selected community's loaded
   definition (at most 10).
 - **Filters:**
-  - applications: `{kinds: [32267], authors: maintainers}`. This is a superset of the
+  - maintainer announcements: `{kinds: [30617], authors: candidates, "#d": [identifier]}` and
+    their kind 5 deletions, breadth-first, at most 3 rounds and 32 candidates. A repository whose
+    announcement declares no other maintainer needs no extra read.
+  - applications: `{kinds: [32267], authors: confirmed maintainers}`. This is a superset of the
     references' `#a` filter, so a newer revision that drops the link revokes it.
   - releases: `{kinds: [30063], authors: application authors, "#i": application identifiers}`.
   - assets: `{kinds: [3063], ids}` on the same relays plus the release's `e` relay hints.
@@ -89,13 +108,17 @@ The repository announcement establishes authority, so neither page answers befor
      no Zapstore relay or publisher outbox by default.
    - So Freedom Builders' mobile app and older desktop releases, which are only on
      `relay.budabit.club`, appear here but not on GitWorkshop.
-2. **Maintainers:** GitWorkshop and ngit use the directional, confirmed maintainer graph. BudaBit
-   uses the owner and the maintainers declared by the selected announcement, as elsewhere in
-   `/git`.
-3. **Asset identity:** ngit treats asset `i` and `version` as independent of the release.
-   BudaBit still requires them to match on both pages, as release pages always have. A
-   non-matching asset is reported as unavailable or failed validation. Assets with a non-HTTPS
-   `url` are also rejected; GitWorkshop accepts `http`.
+2. **Maintainer model simplifications:**
+   - role history counts only for current activity; GitWorkshop also checks that a self-acceptance
+     covers the assignment's interval;
+   - invalid self-`defer` records are not modelled;
+   - moderators (`o`) are not modelled. ngit also links applications through confirmed
+     moderators' coordinates; GitWorkshop does not;
+   - announcements are read from the release relays only. GitWorkshop also reads each confirmed
+     maintainer's declared relays;
+   - a selected announcement with an invalid legacy maintainer falls back to its owner alone.
+     ngit rejects the repository.
+3. **Asset URLs:** assets with a non-HTTPS `url` are rejected; GitWorkshop accepts `http`.
 4. **Legacy releases on release pages:** a shared link to a release without `c` still resolves
    and is treated as `main`. The release page also accepts a missing `i` or `version` derived
    from `d`, as it always has. The tab omits these releases, as both references do.
@@ -110,5 +133,19 @@ The repository announcement establishes authority, so neither page answers befor
 7. **Bounds:** one page of up to 500 events per relay and read; GitWorkshop requests 30 releases
    per application.
 
-Changing difference 3 or 4 changes the shared release-link behavior that
-`src/app/core/software-release-link.test.ts` describes; decide that separately.
+## Reconciliation
+
+| Aspect                          | GitWorkshop 51cee806                       | ngit da36896c                                                | BudaBit mobile 5d8d3cc                                             | BudaBit web              |
+| ------------------------------- | ------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------------ | ------------------------ |
+| Release authority               | confirmed maintainers                      | confirmed maintainers                                        | confirmed maintainers                                              | confirmed maintainers    |
+| Application link                | `a` to a confirmed maintainer's coordinate | `a` to a confirmed member's coordinate, including moderators | as GitWorkshop                                                     | as GitWorkshop           |
+| Release author                  | the application's author                   | the application's author                                     | the application's author                                           | the application's author |
+| Release without application `a` | accepted (Zapstore)                        | rejected                                                     | accepted, with a note                                              | accepted                 |
+| Asset author                    | the release's author                       | the application's author                                     | the release's author                                               | the release's author     |
+| Asset application `a`           | optional, must match                       | optional, must match                                         | optional, must match                                               | optional, must match     |
+| Asset `i`/`version`             | independent                                | independent                                                  | independent                                                        | independent              |
+| Extra relays                    | publisher outboxes, Zapstore               | NIP-65 fallbacks                                             | maintainer relays, community, Zapstore, outboxes, BudaBit defaults | community only           |
+
+`src/app/core/software-release-link.test.ts` still expects the release page to reject an asset
+whose `version` differs from the release. That expectation predates this alignment and has not
+been changed.
