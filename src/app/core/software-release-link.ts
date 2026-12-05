@@ -1,11 +1,10 @@
 import {nip19} from "nostr-tools"
 import type {Filter, TrustedEvent} from "@welshman/util"
-import type {RepoAnnouncementEvent} from "@nostr-git/core/events"
 import {queryExtensionRelays} from "@app/extensions/nostr-query"
 import {deletionDeletesEvent} from "@app/core/deletion-rules"
-import {getRepoMaintainers} from "@app/core/repo-authority"
+import {loadConfirmedMaintainers} from "@app/core/repo-confirmed-maintainers"
+import {isLinkedApplication} from "@app/core/software-releases"
 import {
-  authorizedApplication,
   authorizedRelease,
   coordinate,
   replacements,
@@ -36,6 +35,9 @@ export function softwareReleasePointer(value: string) {
   }
 }
 
+/** Whether every relay completed; a miss on an incomplete read is not proof of absence. */
+export type SoftwareReleaseLookupOutcome = {partial: boolean}
+
 /** Resolve an exact release within the current repository; pointers never establish authority. */
 export async function loadSoftwareReleaseLink(
   announcement: TrustedEvent,
@@ -43,12 +45,11 @@ export async function loadSoftwareReleaseLink(
   relayHints: string[],
   signal: AbortSignal,
   query: Query = queryExtensionRelays,
+  outcome: SoftwareReleaseLookupOutcome = {partial: false},
 ) {
   const repo = verifiedEvent(announcement)
   const target = softwareReleasePointer(pointer)
   if (!repo || repo.kind !== 30617 || !target) return null
-  const maintainers = getRepoMaintainers(repo as RepoAnnouncementEvent)
-  if (!maintainers.includes(target.pubkey)) return null
   const relays = normalizeRelays([
     ...repo.tags.filter(t => t[0] === "relays").flatMap(t => t.slice(1)),
     ...relayHints,
@@ -62,8 +63,13 @@ export async function loadSoftwareReleaseLink(
     if (!result.completedRelays.length || result.events.length >= 500)
       throw new Error("Software release lookup is incomplete; retry the relay read.")
     partial ||= !result.complete
+    outcome.partial = partial
     return result.events.map(verifiedEvent).filter((e): e is Event => e !== null)
   }
+  // Only confirmed (reciprocal) maintainers hold release authority; invited ones do not.
+  const graph = await loadConfirmedMaintainers(repo, filter => read(filter))
+  const maintainers = graph.confirmed
+  if (!maintainers.includes(target.pubkey)) return null
   const release = replacements(
     await read({kinds: [30063], authors: [target.pubkey], "#d": [target.identifier]}),
   )[0]
@@ -75,7 +81,8 @@ export async function loadSoftwareReleaseLink(
   if (!appId || appLinks.length > 1) return null
   const address = appLinks[0] || `32267:${release.pubkey}:${appId}`
   const match = /^32267:([0-9a-f]{64}):(.+)$/.exec(address)
-  if (!match || !maintainers.includes(match[1])) return null
+  // GitWorkshop and ngit: only the application's author publishes its releases.
+  if (!match || !maintainers.includes(match[1]) || match[1] !== release.pubkey) return null
   const application = replacements(
     await read({kinds: [32267], authors: [match[1]], "#d": [match[2]]}),
   )[0]
@@ -92,7 +99,8 @@ export async function loadSoftwareReleaseLink(
     maintainers,
     repoUrls: repo.tags.filter(t => ["clone", "web"].includes(t[0])).flatMap(t => t.slice(1)),
   }
-  if (!authorizedApplication(application, context)) return null
+  // Same link rule as the Releases tab: an `a` tag naming a confirmed maintainer's coordinate.
+  if (!isLinkedApplication(application, maintainers, graph.coordinates)) return null
   const app = parseApplication(application)
   if (!authorizedRelease(release, context, [app])) return null
   const ids = [
@@ -127,11 +135,11 @@ export async function loadSoftwareReleaseLink(
           event.tags.filter(t => t[0] === "a" && t[1]?.startsWith("32267:")).map(t => t[1]),
         ),
       ]
+      // GitWorkshop and ngit: the release author signs its assets and an optional application
+      // `a` names the release's application; asset `i`/`version` are independent of the release.
       return (
         !deleted(event) &&
         event.pubkey === release.pubkey &&
-        tag(event, "i") === app.appId &&
-        tag(event, "version") === version &&
         (!links.length || (links.length === 1 && links[0] === coordinate(application)))
       )
     })
