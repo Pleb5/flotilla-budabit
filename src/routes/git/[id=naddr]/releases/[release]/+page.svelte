@@ -8,6 +8,8 @@
   import {
     loadSoftwareReleaseLink,
     assetDownloadUrl,
+    AssetVerificationError,
+    downloadVerifiedAsset,
     type SoftwareReleaseLink,
   } from "@app/core/software-release-link"
   import Markdown from "@lib/components/Markdown.svelte"
@@ -19,6 +21,43 @@
   let loading = $state(true)
   let error = $state("")
   let revision = $state(0)
+  let downloadStatus = $state<Record<string, string>>({})
+  let downloading = $state<Record<string, boolean>>({})
+
+  async function handleDownload(
+    event: MouseEvent,
+    asset: SoftwareReleaseLink["assets"][number],
+  ) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+      return
+    }
+    const url = assetDownloadUrl(asset)
+    if (!url) return
+    event.preventDefault()
+    if (downloading[asset.eventId]) return
+    downloading[asset.eventId] = true
+    downloadStatus[asset.eventId] = `Downloading ${asset.filename}…`
+    try {
+      const result = await downloadVerifiedAsset({
+        url,
+        filename: asset.filename,
+        expectedHash: asset.sha256,
+        expectedSize: asset.size,
+        mimeType: asset.mimeType,
+      })
+      downloadStatus[asset.eventId] = `Saved ${result.filename} (SHA-256 verified)`
+    } catch (err) {
+      if (err instanceof AssetVerificationError) {
+        downloadStatus[asset.eventId] = err.message
+        return
+      }
+      downloadStatus[asset.eventId] =
+        "Direct download opened in browser (verify SHA-256 locally after saving)"
+      window.open(url, "_blank", "noopener,noreferrer")
+    } finally {
+      downloading[asset.eventId] = false
+    }
+  }
   $effect(() => {
     void revision
     const announcement = repo.repoEvent
@@ -116,8 +155,14 @@
           <a
             class="link font-semibold"
             href={assetDownloadUrl(asset)}
+            download={asset.filename}
             target="_blank"
-            rel="noreferrer">{asset.filename}</a>
+            rel="noreferrer"
+            onclick={e => void handleDownload(e, asset)}
+            >{downloading[asset.eventId] ? `Downloading ${asset.filename}…` : asset.filename}</a>
+          {#if downloadStatus[asset.eventId]}
+            <p role="status" class="text-sm">{downloadStatus[asset.eventId]}</p>
+          {/if}
           <p>{asset.mimeType} · {asset.platforms.join(" · ")}</p>
           <p class="break-all text-sm">SHA-256: {asset.sha256}</p>
         </li>

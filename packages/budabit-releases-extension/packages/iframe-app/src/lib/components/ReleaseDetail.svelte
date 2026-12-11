@@ -1,7 +1,11 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { releaseNotesHtml } from '../markdown.js';
-  import { verifyBinary } from '../binary.js';
+  import {
+    AssetVerificationError,
+    downloadVerifiedAsset,
+    verifyBinary,
+  } from '../binary.js';
   import type { SoftwareAsset } from '../types.js';
   import type { NostrEvent, WidgetBridge } from 'budabit-sdk';
   import type { RepoContext } from '../context.js';
@@ -35,8 +39,46 @@
   let error = $state<string | null>(null);
 
   let verification = $state<Record<string, string>>({});
+  let downloading = $state<Record<string, boolean>>({});
   const generations = new Map<string, symbol>();
   let retry = $state(0);
+
+  async function handleDownload(event: MouseEvent, asset: SoftwareAsset) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+      return;
+    }
+    const url = assetDownloadUrl(asset);
+    if (!url) return;
+    event.preventDefault();
+    if (downloading[asset.eventId]) return;
+    const generation = Symbol();
+    generations.set(asset.eventId, generation);
+    downloading[asset.eventId] = true;
+    verification[asset.eventId] = `Downloading ${asset.filename}…`;
+    try {
+      const result = await downloadVerifiedAsset({
+        url,
+        filename: asset.filename,
+        expectedHash: asset.sha256,
+        expectedSize: asset.size,
+        mimeType: asset.mimeType,
+      });
+      if (generations.get(asset.eventId) !== generation) return;
+      verification[asset.eventId] = `Saved ${result.filename} (SHA-256 verified)`;
+    } catch (err) {
+      if (generations.get(asset.eventId) !== generation) return;
+      if (err instanceof AssetVerificationError) {
+        verification[asset.eventId] = err.message;
+        return;
+      }
+      // Cross-origin forge without CORS: fall back to direct browser navigation.
+      verification[asset.eventId] =
+        'Direct download opened in browser (verify SHA-256 locally after saving)';
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } finally {
+      downloading[asset.eventId] = false;
+    }
+  }
   async function checkFile(asset: SoftwareAsset, file?: File) {
     const generation = Symbol();
     generations.set(asset.eventId, generation);
@@ -186,8 +228,10 @@
                       <a
                         class="filename-link"
                         href={assetDownloadUrl(asset)}
+                        download={asset.filename}
                         target="_blank"
                         rel="noreferrer"
+                        onclick={(e) => void handleDownload(e, asset)}
                         title="Download {asset.filename}">{asset.filename}</a
                       >
                       {#if asset.variant}
@@ -202,10 +246,12 @@
                       <a
                         class="btn-download"
                         href={assetDownloadUrl(asset)}
+                        download={asset.filename}
                         target="_blank"
                         rel="noreferrer"
+                        onclick={(e) => void handleDownload(e, asset)}
                       >
-                        Download
+                        {downloading[asset.eventId] ? 'Downloading…' : 'Download'}
                       </a>
                       <label
                         >Verify local file <input
