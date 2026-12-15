@@ -8,14 +8,17 @@
     MoreVertical,
     ChevronLeft,
     WrapText,
+    Link2,
+    Code2,
+    X,
   } from "@lucide/svelte";
-  import { tick } from "svelte";
+  import { getContext, hasContext, tick } from "svelte";
   import { useRegistry } from "../../useRegistry.js";
   const { Button, Spinner } = useRegistry();
   import { toast } from "../../stores/toast.js";
   import { toUserMessage } from "../../utils/gitErrorUi";
   import type { FileEntry, PermalinkEvent } from "@nostr-git/core/types";
-  import { GIT_PERMALINK } from "@nostr-git/core/types";
+  import { GIT_CODE_SNIPPET, GIT_PERMALINK } from "@nostr-git/core/types";
   import type { Repo } from "./Repo.svelte";
   import CodeMirror from "svelte-codemirror-editor";
   import { detectFileType, type FileTypeInfo } from "../../utils/fileTypeDetection.js";
@@ -40,9 +43,13 @@
   } from "../../utils/codeHighlight";
   import {
     buildSelectionHash,
+    clearSelectionHashWithoutScroll,
+    CREATE_CODE_SNIPPET_CONTEXT_KEY,
     replaceSelectionHashWithoutScroll,
     selectedLineField,
     setSelectedLineEffect,
+    type CodeSnippetDraft,
+    type CreateCodeSnippetHandler,
   } from "./file-view-selection";
 
   type FileContentPayload = {
@@ -57,6 +64,7 @@
     setDirectory,
     repo,
     publish,
+    onCreateSnippet,
     editable,
     autoOpenPath,
     displayMode = "inline",
@@ -72,6 +80,7 @@
     setDirectory: (path: string) => void;
     repo?: Repo;
     publish?: (permalink: PermalinkEvent) => Promise<void | boolean>;
+    onCreateSnippet?: CreateCodeSnippetHandler;
     editable?: boolean;
     autoOpenPath?: string;
     displayMode?: "inline" | "list" | "viewer";
@@ -82,6 +91,11 @@
     linkBasePath?: string;
     lineWrapping?: boolean;
   } = $props();
+
+  const contextCreateSnippet = hasContext(CREATE_CODE_SNIPPET_CONTEXT_KEY)
+    ? getContext<CreateCodeSnippetHandler>(CREATE_CODE_SNIPPET_CONTEXT_KEY)
+    : undefined;
+  const effectiveCreateSnippet = $derived(onCreateSnippet ?? contextCreateSnippet);
 
   const effectiveEditable = $derived.by(() =>
     typeof editable === "boolean" ? editable : (repo?.editable ?? false)
@@ -124,6 +138,7 @@
   let metadata = $state<Record<string, string>>({});
   let selectedStart: number | null = $state(null);
   let selectedEnd: number | null = $state(null);
+  let selectionAnchorLine: number | null = $state(null);
   let cmExtensions: any[] = $state([]);
   let editorHost: HTMLElement | null = $state(null);
   let editorView: EditorView | null = $state(null);
@@ -285,6 +300,7 @@
     metadata = {};
     selectedStart = null;
     selectedEnd = null;
+    selectionAnchorLine = null;
     cmExtensions = [];
     showGutterMenu = false;
     showFileMenu = false;
@@ -1067,22 +1083,102 @@
     }
   }
 
-  $effect(() => {
-    const handler = (e: MouseEvent) => {
-      if (Date.now() < ignoreMenuCloseUntil) return;
-      const target = e.target as HTMLElement;
-      // Check if click is inside any menu popup
-      const inMenu =
-        target.closest?.(".permalink-menu-popup") || target.closest?.(".file-actions-menu");
+  const selectionLabel = $derived.by(() => {
+    if (!selectedStart) return "";
+    const start = selectedEnd ? Math.min(selectedStart, selectedEnd) : selectedStart;
+    const end = selectedEnd ? Math.max(selectedStart, selectedEnd) : selectedStart;
+    return end !== start ? `Lines ${start}–${end}` : `Line ${start}`;
+  });
 
-      // Close menus if clicking outside
+  function clearLineSelection(clearHash = true) {
+    selectedStart = null;
+    selectedEnd = null;
+    selectionAnchorLine = null;
+    showGutterMenu = false;
+    if (typeof window !== "undefined") {
+      const domSelection = window.getSelection();
+      if (
+        domSelection &&
+        domSelection.rangeCount > 0 &&
+        editorHost &&
+        editorHost.contains(domSelection.getRangeAt(0).startContainer)
+      ) {
+        domSelection.removeAllRanges();
+      }
+      if (clearHash) {
+        clearSelectionHashWithoutScroll();
+        lastAppliedHash = null;
+      }
+    }
+    if (editorView) {
+      const scroller = editorView.scrollDOM;
+      const scrollLeft = scroller.scrollLeft;
+      const scrollTop = scroller.scrollTop;
+      const head = editorView.state.selection.main.head;
+      editorView.dispatch({
+        selection: EditorSelection.cursor(head),
+        scrollIntoView: false,
+        effects: setSelectedLineEffect.of(null),
+      });
+      scroller.scrollLeft = scrollLeft;
+      scroller.scrollTop = scrollTop;
+    }
+    queueDomSelectionHighlight();
+  }
+
+  function getLineNumberFromGutterElement(target: HTMLElement | null): number | null {
+    const gutterEl = target?.closest?.(".cm-lineNumbers .cm-gutterElement") as HTMLElement | null;
+    if (!gutterEl || gutterEl.getAttribute("aria-hidden") === "true") return null;
+    const parsed = Number.parseInt(gutterEl.textContent?.trim() || "", 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+
+  $effect(() => {
+    const clickHandler = (e: MouseEvent) => {
+      if (Date.now() < ignoreMenuCloseUntil) return;
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const inMenu = Boolean(
+        target.closest?.(".permalink-menu-popup") ||
+          target.closest?.(".file-actions-menu") ||
+          target.closest?.(".file-selection-bar")
+      );
+      const inDialog = Boolean(target.closest?.('[role="dialog"], .modal, dialog'));
+
       if (!inMenu) {
         showGutterMenu = false;
         showFileMenu = false;
       }
+
+      if (
+        selectedStart !== null &&
+        !inMenu &&
+        !inDialog &&
+        editorHost &&
+        !editorHost.contains(target)
+      ) {
+        clearLineSelection(true);
+      }
     };
-    window.addEventListener("click", handler);
-    return () => window.removeEventListener("click", handler);
+    const keydownHandler = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (typeof document !== "undefined" && document.querySelector('[role="dialog"], dialog[open]')) {
+        return;
+      }
+      if (selectedStart !== null || showGutterMenu || showFileMenu) {
+        showGutterMenu = false;
+        showFileMenu = false;
+        if (selectedStart !== null) {
+          clearLineSelection(true);
+        }
+      }
+    };
+    window.addEventListener("click", clickHandler);
+    window.addEventListener("keydown", keydownHandler);
+    return () => {
+      window.removeEventListener("click", clickHandler);
+      window.removeEventListener("keydown", keydownHandler);
+    };
   });
 
   $effect(() => {
@@ -1120,7 +1216,7 @@
     return () => document.removeEventListener("selectionchange", handleSelectionChange);
   });
 
-  // Capture selection interactions for CodeMirror content (no gutter actions)
+  // Capture selection interactions for CodeMirror content and line-number gutter
   $effect(() => {
     if (!editorHost) return;
 
@@ -1133,33 +1229,49 @@
 
     const handleContentContextMenu = (e: MouseEvent) => {
       const el = e.target as HTMLElement;
-      if (!el.closest?.(".cm-content")) return;
+      if (!el.closest?.(".cm-content") && !el.closest?.(".cm-lineNumbers")) return;
       if (lastInputWasTouch) {
         e.preventDefault();
         return;
       }
 
-      if (!refreshSelectionFromEditor()) return;
+      if (!refreshSelectionFromEditor() && selectedStart === null) return;
       e.preventDefault();
       syncHashFromSelection();
       openSelectionMenuAt(e.clientX, e.clientY);
     };
 
     let pointerDragged = false;
+    let pointerStartedInGutter = false;
+    let pointerShiftSelected = false;
 
     const handlePointerDown = (e: PointerEvent) => {
       if (e.pointerType === "touch") return;
       lastInputWasTouch = false;
       if (e.button !== 0) return;
       const el = e.target as HTMLElement;
-      if (!el.closest?.(".cm-content")) return;
-      const line = getLineNumberFromPoint(e.clientX, e.clientY);
+      const inGutter = Boolean(el.closest?.(".cm-lineNumbers"));
+      const inContent = Boolean(el.closest?.(".cm-content"));
+      if (!inContent && !inGutter) return;
+      const line = inGutter
+        ? (getLineNumberFromGutterElement(el) ?? getLineNumberFromPoint(e.clientX, e.clientY))
+        : getLineNumberFromPoint(e.clientX, e.clientY);
       if (!line) return;
+
+      showGutterMenu = false;
       pointerId = e.pointerId;
-      pointerStartLine = line;
+      pointerStartedInGutter = inGutter;
+      pointerShiftSelected = e.shiftKey && selectionAnchorLine !== null;
+      if (pointerShiftSelected && selectionAnchorLine !== null) {
+        pointerStartLine = selectionAnchorLine;
+        setLineSelection(selectionAnchorLine, line);
+      } else {
+        selectionAnchorLine = line;
+        pointerStartLine = line;
+        setLineSelection(line, line);
+      }
       isPointerSelecting = true;
       pointerDragged = false;
-      setLineSelection(line, line);
       editorHost?.setPointerCapture?.(e.pointerId);
       e.preventDefault();
     };
@@ -1185,17 +1297,24 @@
       }
       pointerId = null;
       const dragged = pointerDragged;
+      const gutterClick = pointerStartedInGutter;
+      const shiftSelected = pointerShiftSelected;
       pointerStartLine = null;
       pointerDragged = false;
-      if (!dragged) return;
-      if (!refreshSelectionFromEditor()) return;
+      pointerStartedInGutter = false;
+      pointerShiftSelected = false;
+
+      if (!refreshSelectionFromEditor() && selectedStart === null) return;
       ignoreMenuCloseUntil = Date.now() + 300;
       syncHashFromSelection();
-      pinScroll(() => {
-        if (!openSelectionMenuFromDomSelection()) {
-          openSelectionMenuAt(clientX, clientY);
-        }
-      });
+      if (!dragged && !shiftSelected && !gutterClick) return;
+      if (dragged || shiftSelected) {
+        pinScroll(() => {
+          if (!openSelectionMenuFromDomSelection()) {
+            openSelectionMenuAt(clientX, clientY);
+          }
+        });
+      }
     };
 
     const handlePointerUp = (e: PointerEvent) => {
@@ -1211,12 +1330,16 @@
       }
       pointerId = null;
       pointerStartLine = null;
+      pointerStartedInGutter = false;
+      pointerShiftSelected = false;
       stopAutoScroll();
     };
 
     const handleTouchStart = (e: TouchEvent) => {
       const el = e.target as HTMLElement;
-      if (!el.closest?.(".cm-content")) return;
+      const inGutter = Boolean(el.closest?.(".cm-lineNumbers"));
+      const inContent = Boolean(el.closest?.(".cm-content"));
+      if (!inContent && !inGutter) return;
       if (touchIdentifier !== null) return;
 
       const touch = e.changedTouches[0];
@@ -1231,10 +1354,13 @@
       clearTouchLongPress();
       touchLongPressTimer = window.setTimeout(() => {
         if (touchIdentifier === null) return;
-        const line = getLineNumberFromPoint(touchStartX, touchStartY);
+        const line = inGutter
+          ? (getLineNumberFromGutterElement(el) ?? getLineNumberFromPoint(touchStartX, touchStartY))
+          : getLineNumberFromPoint(touchStartX, touchStartY);
         if (!line) return;
         isTouchSelecting = true;
         touchStartLine = line;
+        selectionAnchorLine = line;
         setLineSelection(line, line);
         updateAutoScroll(touchStartX, touchStartY);
       }, LONG_PRESS_MS);
@@ -1446,7 +1572,7 @@
 
   function shareLink(event?: MouseEvent) {
     event?.stopPropagation();
-    const hash = selectedStart ? `#L${selectedStart}${selectedEnd ? `-L${selectedEnd}` : ""}` : "";
+    const hash = buildSelectionHash(selectedStart, selectedEnd);
     const basePath = deriveBasePath();
     if (!basePath || !path) {
       toast.push({
@@ -1570,19 +1696,41 @@
     return lines.slice(start - 1, end).join("\n");
   }
 
+  function extractExtension(filename: string): string {
+    const base = filename.split("/").pop() || filename;
+    const dotIndex = base.lastIndexOf(".");
+    if (dotIndex <= 0 || dotIndex === base.length - 1) return "";
+    return base.slice(dotIndex + 1).toLowerCase();
+  }
+
+  function resolveCurrentCommitAndBranch(): { commit: string; branch: string } {
+    let commit = "";
+    let branch = "";
+    try {
+      branch = normalizeGitRefName(repo?.selectedBranch || repo?.mainBranch || "");
+      const hit = (repo?.refs || []).find(
+        (r) =>
+          (r.type === "heads" || r.fullRef === `refs/heads/${branch}`) &&
+          normalizeGitRefName(r.name) === branch
+      );
+      commit = hit?.commitId || "";
+      if (!commit && repo?.commits?.length) {
+        const latest = repo.commits[0] as any;
+        commit = latest?.oid || latest?.sha || "";
+      }
+      if (!commit && safeFile.oid) {
+        commit = safeFile.oid;
+      }
+    } catch {}
+    return { commit, branch };
+  }
+
   function buildPermalinkEvent(): PermalinkEvent | null {
     try {
       if (!path) return null;
       if (!repo) return null;
       const tags: string[][] = [];
-      // Extract current commit and branch
-      let commit = "";
-      let branch = "";
-      try {
-        branch = normalizeGitRefName(repo.selectedBranch || repo.mainBranch || "");
-        const hit = (repo.refs || []).find((r) => r.type === "heads" && r.name === branch);
-        commit = hit?.commitId || "";
-      } catch {}
+      const { commit, branch } = resolveCurrentCommitAndBranch();
       if (repo.address) {
         tags.push(["a", repo.address, ...(repo.relays[0] ? [repo.relays[0]] : [])]);
       }
@@ -1594,8 +1742,10 @@
       }
       tags.push(["file", path]);
       if (selectedStart) {
-        if (selectedEnd) tags.push(["lines", String(selectedStart), String(selectedEnd)]);
-        else tags.push(["lines", String(selectedStart)]);
+        const start = selectedEnd ? Math.min(selectedStart, selectedEnd) : selectedStart;
+        const end = selectedEnd ? Math.max(selectedStart, selectedEnd) : selectedStart;
+        if (end !== start) tags.push(["lines", String(start), String(end)]);
+        else tags.push(["lines", String(start)]);
       }
       if (fileTypeInfo?.language) tags.push(["l", String(fileTypeInfo.language)]);
       const evt: PermalinkEvent = {
@@ -1611,6 +1761,99 @@
     } catch (e) {
       console.warn("Failed to build permalink event", e);
       return null;
+    }
+  }
+
+  function buildCodeSnippetDraft(): CodeSnippetDraft | null {
+    if (!path) return null;
+    const selectedCode = getSelectedContent(content || "");
+    if (!selectedCode) return null;
+    const { commit, branch } = resolveCurrentCommitAndBranch();
+    const repoUrl = (repo?.web && repo.web[0]) || (repo?.clone && repo.clone[0]) || "";
+    const start = selectedStart
+      ? selectedEnd
+        ? Math.min(selectedStart, selectedEnd)
+        : selectedStart
+      : undefined;
+    const end = selectedStart
+      ? selectedEnd
+        ? Math.max(selectedStart, selectedEnd)
+        : selectedStart
+      : undefined;
+    const fileName = name || path.split("/").pop() || path;
+    return {
+      content: selectedCode,
+      path,
+      name: fileName,
+      extension: extractExtension(fileName) || undefined,
+      language: fileTypeInfo?.language || undefined,
+      startLine: start,
+      endLine: end,
+      commit: commit || undefined,
+      branch: branch || undefined,
+      repoAddress: repo?.address || undefined,
+      repoUrl: repoUrl || undefined,
+      repoRelays: repo?.relays ? [...repo.relays] : undefined,
+    };
+  }
+
+  async function createSnippet(event?: MouseEvent) {
+    event?.stopPropagation();
+    refreshSelectionFromEditor();
+    showGutterMenu = false;
+
+    const draft = buildCodeSnippetDraft();
+    if (!draft) {
+      toast.push({
+        title: "Cannot create snippet",
+        description: "Select lines or load file content first.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    try {
+      if (effectiveCreateSnippet) {
+        await effectiveCreateSnippet(draft);
+      } else {
+        const fallbackTags: string[][] = [];
+        if (draft.language) fallbackTags.push(["l", draft.language]);
+        if (draft.name) fallbackTags.push(["name", draft.name]);
+        if (draft.extension) fallbackTags.push(["extension", draft.extension]);
+        if (draft.repoAddress) {
+          fallbackTags.push([
+            "a",
+            draft.repoAddress,
+            ...(draft.repoRelays?.[0] ? [draft.repoRelays[0]] : []),
+          ]);
+        }
+        if (draft.repoUrl || draft.repoAddress) {
+          fallbackTags.push(["repo", draft.repoUrl || draft.repoAddress || ""]);
+        }
+        if (draft.commit) fallbackTags.push(["commit", draft.commit]);
+        if (draft.branch && draft.commit) {
+          fallbackTags.push([`refs/heads/${draft.branch}`, draft.commit]);
+        }
+        fallbackTags.push(["file", draft.path]);
+        if (draft.startLine) {
+          fallbackTags.push(
+            draft.endLine && draft.endLine !== draft.startLine
+              ? ["lines", String(draft.startLine), String(draft.endLine)]
+              : ["lines", String(draft.startLine)]
+          );
+        }
+        const evt = {
+          kind: GIT_CODE_SNIPPET,
+          content: draft.content,
+          tags: fallbackTags,
+          created_at: Math.floor(Date.now() / 1000),
+        };
+        await navigator.clipboard.writeText(JSON.stringify(evt));
+        toast.push({ title: "Snippet copied", description: "NIP-C0 JSON copied to clipboard" });
+      }
+    } catch (e: any) {
+      console.error("Failed to create snippet", e);
+      pushErrorToast("Snippet failed", e, "Failed to create snippet.");
     }
   }
 
@@ -1816,6 +2059,16 @@
               class="w-full text-left px-3 py-2 text-sm hover:bg-secondary/50"
               onclick={(event) => {
                 event.stopPropagation();
+                createSnippet(event);
+                showFileMenu = false;
+              }}
+            >
+              Create snippet
+            </button>
+            <button
+              class="w-full text-left px-3 py-2 text-sm hover:bg-secondary/50"
+              onclick={(event) => {
+                event.stopPropagation();
                 downloadFile(event);
                 showFileMenu = false;
               }}
@@ -1869,6 +2122,63 @@
           </div>
         {:else}
           <div class="p-3 sm:p-4 border-t" style="border-color: hsl(var(--ng-border));">
+            {#if selectedStart !== null}
+              <div
+                class="file-selection-bar mb-2 flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2 text-xs bg-secondary/40"
+                style="border-color: hsl(var(--ng-border));"
+                data-testid="file-selection-bar"
+              >
+                <div class="flex items-center gap-2 font-mono font-medium text-foreground">
+                  <span>{selectionLabel}</span>
+                  <span class="hidden sm:inline text-muted-foreground font-sans font-normal">
+                    Shift-click to extend · Esc to clear
+                  </span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    class="h-7 px-2 text-xs gap-1"
+                    onclick={copyLinkToLines}
+                  >
+                    <Link2 class="h-3.5 w-3.5" />
+                    Copy permalink
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    class="h-7 px-2 text-xs gap-1"
+                    onclick={createSnippet}
+                  >
+                    <Code2 class="h-3.5 w-3.5" />
+                    Create snippet
+                  </Button>
+                  {#if publish}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="h-7 px-2 text-xs"
+                      onclick={createPermalink}
+                    >
+                      Publish permalink
+                    </Button>
+                  {/if}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    class="h-7 w-7 p-0"
+                    onclick={(event: MouseEvent) => {
+                      event.stopPropagation();
+                      clearLineSelection(true);
+                    }}
+                    aria-label="Clear line selection"
+                    title="Clear selection (Esc)"
+                  >
+                    <X class="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </div>
+            {/if}
             <div
               class="relative bg-background text-foreground rounded border"
               style="border-color: hsl(var(--ng-border));"
@@ -1890,23 +2200,31 @@
               />
               {#if showGutterMenu}
                 <div
-                  class="permalink-menu-popup absolute z-20 w-44 rounded border bg-popover text-popover-foreground shadow-md"
+                  class="permalink-menu-popup absolute z-20 w-48 rounded border bg-popover text-popover-foreground shadow-md"
                   style="left: {gutterMenuX}px; top: {gutterMenuY}px; border-color: hsl(var(--ng-border));"
                 >
                   <button
-                    class="w-full text-left px-3 py-2 hover:bg-secondary/50"
+                    class="w-full text-left px-3 py-2 text-sm hover:bg-secondary/50"
                     onclick={copyLinkToLines}
                   >
-                    Copy link to {selectedStart
-                      ? selectedEnd
-                        ? `lines ${selectedStart}-${selectedEnd}`
-                        : `line ${selectedStart}`
-                      : "file"}
+                    Copy permalink ({selectedStart
+                      ? selectedEnd && selectedEnd !== selectedStart
+                        ? `L${selectedStart}-L${selectedEnd}`
+                        : `L${selectedStart}`
+                      : "file"})
                   </button>
                   <button
-                    class="w-full text-left px-3 py-2 hover:bg-secondary/50"
-                    onclick={createPermalink}>Create permalink</button
+                    class="w-full text-left px-3 py-2 text-sm hover:bg-secondary/50"
+                    onclick={createSnippet}
                   >
+                    Create snippet
+                  </button>
+                  <button
+                    class="w-full text-left px-3 py-2 text-sm hover:bg-secondary/50"
+                    onclick={createPermalink}
+                  >
+                    Publish permalink
+                  </button>
                 </div>
               {/if}
             </div>
@@ -1953,6 +2271,11 @@
     background-color: hsl(var(--ng-secondary) / 0.85) !important;
     color: hsl(var(--ng-muted-foreground) / 0.95) !important;
     border-right: 1px solid hsl(var(--ng-border)) !important;
+    user-select: none;
+  }
+
+  :global(.file-view .cm-lineNumbers .cm-gutterElement) {
+    cursor: pointer;
   }
 
   :global(.file-view .cm-activeLineGutter) {

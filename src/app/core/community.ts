@@ -49,7 +49,7 @@ export const getCommunitySectionKindLabel = (kind: number, subtype?: string) => 
   return normalizedSubtype ? `${kind}/${normalizedSubtype}` : String(kind)
 }
 
-export const TARGETED_PUBLICATION_KINDS = [EVENT_DATE, EVENT_TIME, 9041, 1623, 30033] as const
+export const TARGETED_PUBLICATION_KINDS = [EVENT_DATE, EVENT_TIME, 9041, 1623, 1337, 30033] as const
 
 export type AddressRef = {
   kind: number
@@ -349,7 +349,7 @@ export const getDefaultCommunitySectionKinds = (name: string): CommunitySectionK
     case COMMUNITY_SECTION_GOALS:
       return [{kind: 9041}]
     case COMMUNITY_SECTION_REPO_CURATOR:
-      return [{kind: 30617}, {kind: 1623}]
+      return [{kind: 30617}, {kind: 1623}, {kind: 1337}]
     case COMMUNITY_SECTION_WIDGETS:
       return [{kind: 30033}]
     case COMMUNITY_SECTION_MARKETPLACE:

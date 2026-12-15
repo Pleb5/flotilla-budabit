@@ -49,9 +49,34 @@ export const selectedLineField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
+export const CREATE_CODE_SNIPPET_CONTEXT_KEY = "nostr-git:create-code-snippet";
+
+export interface CodeSnippetDraft {
+  content: string;
+  path: string;
+  name: string;
+  extension?: string;
+  language?: string;
+  startLine?: number;
+  endLine?: number;
+  commit?: string;
+  branch?: string;
+  repoAddress?: string;
+  repoUrl?: string;
+  repoRelays?: string[];
+}
+
+export type CreateCodeSnippetHandler = (
+  draft: CodeSnippetDraft
+) => Promise<void | boolean> | void | boolean;
+
 export function buildSelectionHash(start: number | null, end: number | null) {
   if (!start) return "";
-  return `#L${start}${end ? `-L${end}` : ""}`;
+  const normalizedStart = end ? Math.min(start, end) : start;
+  const normalizedEnd = end ? Math.max(start, end) : start;
+  return normalizedEnd !== normalizedStart
+    ? `#L${normalizedStart}-L${normalizedEnd}`
+    : `#L${normalizedStart}`;
 }
 
 export function replaceSelectionHashWithoutScroll(hash: string, win: Window = window) {
@@ -59,4 +84,12 @@ export function replaceSelectionHashWithoutScroll(hash: string, win: Window = wi
   url.hash = hash;
   win.history.replaceState(win.history.state, "", url);
   return url.hash;
+}
+
+export function clearSelectionHashWithoutScroll(win: Window = window) {
+  if (!/^#L\d+(?:-L\d+)?$/.test(win.location.hash)) return win.location.hash;
+  const url = new URL(win.location.href);
+  url.hash = "";
+  win.history.replaceState(win.history.state, "", `${url.pathname}${url.search}`);
+  return "";
 }
