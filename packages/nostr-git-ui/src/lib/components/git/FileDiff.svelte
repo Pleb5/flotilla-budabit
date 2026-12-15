@@ -261,9 +261,10 @@
         </div>
 
         <!-- Diff Lines -->
-        <div class="divide-y divide-border">
+        <div class="file-diff-lines-scroll w-full overflow-x-auto overflow-y-hidden">
+        <div class="divide-y divide-border min-w-max">
           {#each lines as line, lineIndex}
-            <div class="flex {getLineClass(line.type)} group">
+            <div class="flex {getLineClass(line.type)} group min-w-full">
               <!-- Line Numbers -->
               <div class="flex shrink-0">
                 <!-- Old Line Number -->
@@ -286,7 +287,7 @@
 
               <!-- Change Indicator -->
               <div
-                class="w-6 px-1 py-1 text-center text-xs font-mono {getLineNumClass(
+                class="w-6 shrink-0 px-1 py-1 text-center text-xs font-mono {getLineNumClass(
                   line.type
                 )} border-r border-border"
               >
@@ -300,15 +301,15 @@
               </div>
 
               <!-- Line Content -->
-              <div class="flex-1 px-2 py-1 font-mono text-sm overflow-x-auto">
-                <pre class="whitespace-pre-wrap break-all"><span class="hljs"
+              <div class="flex-1 px-2 py-1 font-mono text-sm whitespace-nowrap">
+                <pre class="whitespace-pre"><span class="hljs"
                     >{@html highlightedLines[lineIndex] ??
                       highlightCode(line.content, language)}</span
                   ></pre>
               </div>
 
               <!-- Add Comment Button -->
-              <div class="w-8 px-1 py-1 opacity-0 group-hover:opacity-100 transition-opacity">
+              <div class="w-8 shrink-0 px-1 py-1 opacity-0 group-hover:opacity-100 transition-opacity">
                 <button
                   onclick={() => handleAddComment(line.newLineNum || line.oldLineNum || 0)}
                   class="w-6 h-6 rounded-sm bg-background border border-border hover:bg-muted flex items-center justify-center"
@@ -319,6 +320,7 @@
               </div>
             </div>
           {/each}
+        </div>
         </div>
 
         <!-- Hunk Separator -->
@@ -341,6 +343,13 @@
 </div>
 
 <style>
+  .file-diff-lines-scroll {
+    touch-action: pan-x pan-y;
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
   /* Ensure code content doesn't break layout */
   pre {
     margin: 0;

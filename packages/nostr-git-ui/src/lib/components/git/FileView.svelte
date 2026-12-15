@@ -1937,10 +1937,16 @@
     font-size: 0.875rem;
     line-height: 1.5;
     max-width: 100%;
+    touch-action: pan-x pan-y;
   }
 
   :global(.file-view .cm-scroller) {
-    overflow-x: auto;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    touch-action: pan-x pan-y;
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
+    -webkit-overflow-scrolling: touch;
   }
 
   :global(.file-view .cm-gutters) {
@@ -2043,6 +2049,7 @@
     user-select: text;
     -webkit-user-drag: none;
     -webkit-user-modify: read-only;
+    touch-action: pan-x pan-y;
   }
 
   :global(.file-view .cm-selectionBackground) {

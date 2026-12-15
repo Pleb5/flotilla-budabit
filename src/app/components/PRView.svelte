@@ -4929,7 +4929,7 @@
                                   <div
                                     class="flex min-w-0 items-center justify-between gap-3 px-3 py-1.5 text-xs">
                                     <span
-                                      class="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono">
+                                      class="min-w-0 flex-1 overflow-x-auto overflow-y-hidden whitespace-nowrap font-mono [touch-action:pan-x_pan-y]">
                                       {change.path}
                                     </span>
                                     <div class="flex items-center gap-2 text-muted-foreground">
@@ -5018,7 +5018,7 @@
                   {@const stats = getPrFileStats(change.diffHunks)}
                   {@const IconComponent = statusInfo.icon}
                   <div
-                    class="overflow-x-auto"
+                    class="min-w-0"
                     id={prDiffAnchors[change.path]
                       ? `diff-${prDiffAnchors[change.path]}`
                       : undefined}>
@@ -5034,7 +5034,7 @@
                         {/if}
                         <IconComponent class="h-4 w-4 shrink-0 {statusInfo.class}" />
                         <span
-                          class="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs">
+                          class="min-w-0 flex-1 overflow-x-auto overflow-y-hidden whitespace-nowrap font-mono text-xs [touch-action:pan-x_pan-y]">
                           {change.path}
                         </span>
                         <span

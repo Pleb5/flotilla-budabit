@@ -1,6 +1,10 @@
 <style>
   /* Snippet line layout */
   .permalink-preview {
+    overflow-y: hidden;
+    touch-action: pan-x pan-y;
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
     -webkit-overflow-scrolling: touch;
   }
 
@@ -865,7 +869,7 @@
           highlightLanguage,
         )}
         <div
-          class="permalink-preview mt-3 max-w-full overflow-x-auto rounded border border-border/40 bg-muted/30">
+          class="permalink-preview mt-3 max-w-full overflow-x-auto overflow-y-hidden rounded border border-border/40 bg-muted/30">
           {#if isDiff && diffLines.length > 0}
             <div class="cq-snippet-lines">
               {#each diffLines as line, index}<div

@@ -1123,14 +1123,14 @@
                 {@const stats = getFileStats(change)}
 
                 <div
-                  class="commit-diff-row w-full overflow-x-auto bg-background"
+                  class="commit-diff-row w-full bg-background"
                   id={diffAnchors[change.path] ? `diff-${diffAnchors[change.path]}` : undefined}>
                   <button
                     onclick={() => toggleDiffFile(change.path)}
-                    class="min-h-[44px] w-full min-w-max touch-manipulation px-2 py-3 text-left transition-colors hover:bg-muted/50 focus:bg-muted/50 focus:outline-none sm:px-6 sm:py-4">
+                    class="min-h-[44px] w-full min-w-0 touch-manipulation px-2 py-3 text-left transition-colors hover:bg-muted/50 focus:bg-muted/50 focus:outline-none sm:px-6 sm:py-4">
                     <div
-                      class="flex min-w-fit flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                      <div class="flex min-w-fit items-center gap-2 sm:gap-3">
+                      class="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                      <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
                         {#if isExpanded}
                           <ChevronDown class="h-4 w-4 flex-shrink-0 text-muted-foreground" />
                         {:else}
@@ -1143,7 +1143,7 @@
                         {/if}
 
                         <span
-                          class="whitespace-nowrap font-mono text-xs text-foreground sm:text-sm"
+                          class="min-w-0 flex-1 truncate font-mono text-xs text-foreground sm:text-sm"
                           title={change.path}>{change.path}</span>
 
                         <span
@@ -1211,14 +1211,14 @@
                 {@const stats = getFileStats(change)}
 
                 <div
-                  class="commit-diff-row w-full overflow-x-auto bg-background"
+                  class="commit-diff-row w-full bg-background"
                   id={diffAnchors[change.path] ? `diff-${diffAnchors[change.path]}` : undefined}>
                   <button
                     onclick={() => toggleFile(change.path)}
-                    class="min-h-[44px] w-full min-w-max touch-manipulation px-2 py-3 text-left transition-colors hover:bg-muted/50 focus:bg-muted/50 focus:outline-none sm:px-6 sm:py-4">
+                    class="min-h-[44px] w-full min-w-0 touch-manipulation px-2 py-3 text-left transition-colors hover:bg-muted/50 focus:bg-muted/50 focus:outline-none sm:px-6 sm:py-4">
                     <div
-                      class="flex min-w-fit flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                      <div class="flex min-w-fit items-center gap-2 sm:gap-3">
+                      class="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                      <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
                         {#if isExpanded}
                           <ChevronDown class="h-4 w-4 flex-shrink-0 text-muted-foreground" />
                         {:else}
@@ -1231,7 +1231,7 @@
                         {/if}
 
                         <span
-                          class="whitespace-nowrap font-mono text-xs text-foreground sm:text-sm"
+                          class="min-w-0 flex-1 truncate font-mono text-xs text-foreground sm:text-sm"
                           title={change.path}>{change.path}</span>
 
                         <span
