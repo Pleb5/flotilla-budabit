@@ -679,6 +679,9 @@
             onSubmit={sendReply}
             onEscape={closeCommentPrompt}
             content={eventToEdit?.content}
+            draftKey={eventToEdit || !communityAddress || !threadId
+              ? ""
+              : `thread:${communityAddress}:${threadId}`}
             bind:this={compose} />
         {/key}
       </div>

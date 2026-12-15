@@ -2,6 +2,7 @@
   import type {Instance} from "tippy.js"
   import {writable} from "svelte/store"
   import type {EventContent} from "@welshman/util"
+  import {pubkey} from "@welshman/app"
   import {isMobile, preventDefault} from "@lib/html"
   import GallerySend from "@assets/icons/gallery-send.svg?dataurl"
   import WidgetAdd from "@assets/icons/widget-add.svg?dataurl"
@@ -18,6 +19,12 @@
   import type {BlossomUploadContext, BlossomUploadStage} from "@app/core/blossom"
   import {uploadFile} from "@app/core/commands"
   import {promptBlossomMirrorUploads} from "@app/util/blossom-mirror-prompt"
+  import {
+    clearComposerDraft,
+    flushComposerDraftSave,
+    readComposerDraft,
+    scheduleComposerDraftSave,
+  } from "@app/util/drafts"
   import {pushToast} from "@app/util/toast"
   import {
     appendAttachmentUrlsToContent,
@@ -35,6 +42,7 @@
     h?: string
     blossomContext?: BlossomUploadContext
     content?: string
+    draftKey?: string
     placeholder?: string
     submitLabel?: string
     showMenu?: boolean
@@ -51,6 +59,7 @@
     h,
     blossomContext,
     content,
+    draftKey = "",
     placeholder = "",
     submitLabel = "Send message",
     showMenu = true,
@@ -181,6 +190,8 @@
     if (disabled || submitting || submitInFlight || $uploading) return
 
     submitInFlight = true
+    const submittedAccount = $pubkey || ""
+    const submittedDraftKey = effectiveDraftKey
 
     try {
       const ed = await editor
@@ -209,7 +220,15 @@
         return
       }
 
-      ed.chain().clearContent().run()
+      if (submittedAccount && submittedDraftKey) {
+        clearComposerDraft(submittedAccount, submittedDraftKey)
+      }
+      suppressDraftUpdate = true
+      try {
+        ed.chain().clearContent().run()
+      } finally {
+        suppressDraftUpdate = false
+      }
       clearAttachments()
       uploadStage.set("idle")
     } finally {
@@ -236,16 +255,65 @@
   let fileInput: HTMLInputElement | undefined = $state()
   let editorInstance: Awaited<typeof editor> | null = null
   let isDestroyed = false
+  let suppressDraftUpdate = false
+  let draftLoadGeneration = 0
+  let activeDraftAccount = ""
+  let activeDraftKey = ""
+
+  // Do not persist or overwrite drafts when editing an existing event/message.
+  const effectiveDraftKey = $derived(content ? "" : draftKey)
+
+  const handleEditorUpdate = () => {
+    if (suppressDraftUpdate || isDestroyed || !editorInstance) return
+    if (!activeDraftAccount || !activeDraftKey) return
+    const text = editorInstance.getText({blockSeparator: "\n"})
+    scheduleComposerDraftSave(activeDraftAccount, activeDraftKey, {text})
+  }
+
+  $effect(() => {
+    const nextAccount = $pubkey || ""
+    const nextDraftKey = effectiveDraftKey
+
+    if (activeDraftAccount && activeDraftKey) {
+      flushComposerDraftSave(activeDraftAccount, activeDraftKey)
+    }
+
+    activeDraftAccount = nextAccount
+    activeDraftKey = nextDraftKey
+
+    if (!nextDraftKey) return
+
+    const generation = ++draftLoadGeneration
+    const savedText = nextAccount ? readComposerDraft(nextAccount, nextDraftKey)?.text || "" : ""
+
+    void editor.then(ed => {
+      if (isDestroyed || generation !== draftLoadGeneration) return
+      const currentText = ed.getText({blockSeparator: "\n"})
+      if (currentText === savedText) return
+
+      suppressDraftUpdate = true
+      try {
+        ed.commands.setContent(savedText ? plainTextToTiptapHTML(savedText) : "", false)
+      } finally {
+        suppressDraftUpdate = false
+      }
+    })
+  })
 
   onMount(async () => {
     const ed = await editor
     if (isDestroyed) return
     editorInstance = ed
+    ed.on("update", handleEditorUpdate)
     ed.view.dom.addEventListener("keydown", handleKeyDown)
   })
 
   onDestroy(() => {
     isDestroyed = true
+    if (activeDraftAccount && activeDraftKey) {
+      flushComposerDraftSave(activeDraftAccount, activeDraftKey)
+    }
+    editorInstance?.off("update", handleEditorUpdate)
     editorInstance?.view?.dom.removeEventListener("keydown", handleKeyDown)
     clearAttachments()
   })

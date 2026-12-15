@@ -897,6 +897,9 @@
             onSubmit={sendReply}
             onEscape={closeCommentPrompt}
             content={eventToEdit?.content}
+            draftKey={eventToEdit || !communityAddress || !goalId
+              ? ""
+              : `goal:${communityAddress}:${goalId}`}
             bind:this={compose} />
         {/key}
       </div>

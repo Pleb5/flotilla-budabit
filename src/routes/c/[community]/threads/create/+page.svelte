@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {onDestroy} from "svelte"
   import {goto} from "$app/navigation"
   import {page} from "$app/stores"
   import {pubkey} from "@welshman/app"
@@ -12,6 +13,12 @@
   import CommunityMenuButton from "@app/components/CommunityMenuButton.svelte"
   import PublishGate from "@app/components/community/PublishGate.svelte"
   import {preventDefault} from "@lib/html"
+  import {
+    clearComposerDraft,
+    flushComposerDraftSave,
+    readComposerDraft,
+    scheduleComposerDraftSave,
+  } from "@app/util/drafts"
   import {pushToast} from "@app/util/toast"
   import {
     activeCommunityBootstrapStatus,
@@ -134,12 +141,48 @@
       creating = false
     }
 
+    if (activeDraftAccount && activeDraftKey) {
+      clearComposerDraft(activeDraftAccount, activeDraftKey)
+    }
     if (threadsPath) goto(threadsPath)
   }
 
   let title = $state("")
   let content = $state("")
   let creating = $state(false)
+  let activeDraftAccount = ""
+  let activeDraftKey = ""
+
+  const draftKey = $derived(communityAddress ? `create-thread:${communityAddress}` : "")
+
+  const persistDraft = () => {
+    if (!activeDraftAccount || !activeDraftKey) return
+    scheduleComposerDraftSave(activeDraftAccount, activeDraftKey, {
+      fields: {title, content},
+    })
+  }
+
+  $effect(() => {
+    const nextAccount = $pubkey || ""
+    const nextKey = draftKey
+
+    if (activeDraftAccount && activeDraftKey) {
+      flushComposerDraftSave(activeDraftAccount, activeDraftKey)
+    }
+
+    activeDraftAccount = nextAccount
+    activeDraftKey = nextKey
+
+    const saved = nextAccount && nextKey ? readComposerDraft(nextAccount, nextKey)?.fields : undefined
+    title = saved?.title || ""
+    content = saved?.content || ""
+  })
+
+  onDestroy(() => {
+    if (activeDraftAccount && activeDraftKey) {
+      flushComposerDraftSave(activeDraftAccount, activeDraftKey)
+    }
+  })
 </script>
 
 <PageBar>
@@ -168,7 +211,7 @@
       {#snippet input()}
         <label class="input input-bordered flex w-full items-center gap-2">
           <Icon icon={NotesMinimalistic} />
-          <input bind:value={title} class="grow" type="text" />
+          <input bind:value={title} oninput={persistDraft} class="grow" type="text" />
         </label>
       {/snippet}
     </Field>
@@ -177,7 +220,11 @@
         <p>Message</p>
       {/snippet}
       {#snippet input()}
-        <textarea bind:value={content} class="textarea textarea-bordered" rows="8"></textarea>
+        <textarea
+          bind:value={content}
+          oninput={persistDraft}
+          class="textarea textarea-bordered"
+          rows="8"></textarea>
       {/snippet}
     </Field>
     <div class="flex justify-end">

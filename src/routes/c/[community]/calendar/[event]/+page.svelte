@@ -964,6 +964,9 @@
             onSubmit={sendReply}
             onEscape={closeCommentPrompt}
             content={eventToEdit?.content}
+            draftKey={eventToEdit || !communityAddress || !eventParam
+              ? ""
+              : `calendar:${communityAddress}:${eventParam}`}
             bind:this={compose} />
         {/key}
       </div>

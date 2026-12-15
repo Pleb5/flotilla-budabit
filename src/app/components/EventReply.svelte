@@ -1,6 +1,7 @@
 <script lang="ts">
-  import {onMount} from "svelte"
+  import {onDestroy, onMount} from "svelte"
   import {writable} from "svelte/store"
+  import {pubkey} from "@welshman/app"
   import {isMobile, preventDefault} from "@lib/html"
   import {fly} from "@lib/transition"
   import Paperclip from "@assets/icons/paperclip-2.svg?dataurl"
@@ -10,7 +11,13 @@
   import BlossomUploadStatus from "@app/components/BlossomUploadStatus.svelte"
   import EditorContent from "@app/editor/EditorContent.svelte"
   import {publishComment} from "@app/core/commands"
-  import {makeEditor} from "@app/editor"
+  import {makeEditor, plainTextToTiptapHTML} from "@app/editor"
+  import {
+    clearComposerDraft,
+    flushComposerDraftSave,
+    readComposerDraft,
+    scheduleComposerDraftSave,
+  } from "@app/util/drafts"
   import {pushToast} from "@app/util/toast"
   import type {BlossomUploadStage} from "@app/core/blossom"
 
@@ -20,6 +27,14 @@
   const uploadStage = writable<BlossomUploadStage>("idle")
 
   const selectFiles = () => editor.then(ed => ed.commands.selectFiles())
+
+  const draftKey = $derived(event?.id ? `reply:${event.id}` : "")
+  let alive = true
+  let suppressDraftUpdate = false
+  let draftLoadGeneration = 0
+  let activeDraftAccount = ""
+  let activeDraftKey = ""
+  let editorInstance: Awaited<typeof editor> | null = null
 
   const submit = async () => {
     if ($uploading) return
@@ -35,10 +50,62 @@
       })
     }
 
+    if ($pubkey && draftKey) clearComposerDraft($pubkey, draftKey)
     onSubmit(publishComment({event, content, tags, relays: [url]}))
   }
 
   const editor = makeEditor({url, submit, uploadStage, uploading, autofocus: !isMobile})
+
+  const handleEditorUpdate = () => {
+    if (suppressDraftUpdate || !alive || !editorInstance) return
+    if (!activeDraftAccount || !activeDraftKey) return
+    scheduleComposerDraftSave(activeDraftAccount, activeDraftKey, {
+      text: editorInstance.getText({blockSeparator: "\n"}),
+    })
+  }
+
+  editor.then(ed => {
+    if (!alive) return
+    editorInstance = ed
+    ed.on("update", handleEditorUpdate)
+  })
+
+  $effect(() => {
+    const nextAccount = $pubkey || ""
+    const nextDraftKey = draftKey
+
+    if (activeDraftAccount && activeDraftKey) {
+      flushComposerDraftSave(activeDraftAccount, activeDraftKey)
+    }
+
+    activeDraftAccount = nextAccount
+    activeDraftKey = nextDraftKey
+
+    const generation = ++draftLoadGeneration
+    const savedText =
+      nextAccount && nextDraftKey ? readComposerDraft(nextAccount, nextDraftKey)?.text || "" : ""
+
+    void editor.then(ed => {
+      if (!alive || generation !== draftLoadGeneration) return
+      const currentText = ed.getText({blockSeparator: "\n"})
+      if (currentText === savedText) return
+
+      suppressDraftUpdate = true
+      try {
+        ed.commands.setContent(savedText ? plainTextToTiptapHTML(savedText) : "", false)
+      } finally {
+        suppressDraftUpdate = false
+      }
+    })
+  })
+
+  onDestroy(() => {
+    alive = false
+    if (activeDraftAccount && activeDraftKey) {
+      flushComposerDraftSave(activeDraftAccount, activeDraftKey)
+    }
+    editorInstance?.off("update", handleEditorUpdate)
+  })
 
   let form: HTMLElement
   let spacer: HTMLElement

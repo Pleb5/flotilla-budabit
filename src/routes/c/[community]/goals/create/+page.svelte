@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {onDestroy} from "svelte"
   import {goto} from "$app/navigation"
   import {page} from "$app/stores"
   import {pubkey} from "@welshman/app"
@@ -14,6 +15,12 @@
   import CommunityMenuButton from "@app/components/CommunityMenuButton.svelte"
   import PublishGate from "@app/components/community/PublishGate.svelte"
   import {preventDefault} from "@lib/html"
+  import {
+    clearComposerDraft,
+    flushComposerDraftSave,
+    readComposerDraft,
+    scheduleComposerDraftSave,
+  } from "@app/util/drafts"
   import {pushToast} from "@app/util/toast"
   import {
     activeCommunityBootstrapStatus,
@@ -89,6 +96,46 @@
   let summary = $state("")
   let amount = $state(1000)
   let publishing = $state(false)
+  let activeDraftAccount = ""
+  let activeDraftKey = ""
+
+  const draftKey = $derived(communityAddress ? `create-goal:${communityAddress}` : "")
+
+  const persistDraft = () => {
+    if (!activeDraftAccount || !activeDraftKey) return
+    const hasCustomAmount = Number.isFinite(amount) && amount !== 1000
+    scheduleComposerDraftSave(activeDraftAccount, activeDraftKey, {
+      fields: {
+        title,
+        summary,
+        ...(hasCustomAmount ? {amount: String(amount)} : {amount: ""}),
+      },
+    })
+  }
+
+  $effect(() => {
+    const nextAccount = $pubkey || ""
+    const nextKey = draftKey
+
+    if (activeDraftAccount && activeDraftKey) {
+      flushComposerDraftSave(activeDraftAccount, activeDraftKey)
+    }
+
+    activeDraftAccount = nextAccount
+    activeDraftKey = nextKey
+
+    const saved = nextAccount && nextKey ? readComposerDraft(nextAccount, nextKey)?.fields : undefined
+    title = saved?.title || ""
+    summary = saved?.summary || ""
+    const parsedAmount = saved?.amount ? Number(saved.amount) : NaN
+    amount = Number.isFinite(parsedAmount) && parsedAmount > 0 ? parsedAmount : 1000
+  })
+
+  onDestroy(() => {
+    if (activeDraftAccount && activeDraftKey) {
+      flushComposerDraftSave(activeDraftAccount, activeDraftKey)
+    }
+  })
 
   const createGoal = async () => {
     const trimmedTitle = title.trim()
@@ -171,6 +218,9 @@
       publishing = false
     }
 
+    if (activeDraftAccount && activeDraftKey) {
+      clearComposerDraft(activeDraftAccount, activeDraftKey)
+    }
     pushToast({message: "Goal publication started."})
     if (goalsPath) await goto(goalsPath)
   }
@@ -202,7 +252,7 @@
       {#snippet input()}
         <label class="input input-bordered flex w-full items-center gap-2">
           <Icon icon={NotesMinimalistic} />
-          <input bind:value={title} class="grow" type="text" />
+          <input bind:value={title} oninput={persistDraft} class="grow" type="text" />
         </label>
       {/snippet}
     </Field>
@@ -213,7 +263,7 @@
       {#snippet input()}
         <label class="input input-bordered flex w-full items-center gap-2">
           <Icon icon={Bolt} />
-          <input bind:value={amount} class="grow" min="1" type="number" />
+          <input bind:value={amount} oninput={persistDraft} class="grow" min="1" type="number" />
         </label>
       {/snippet}
     </Field>
@@ -222,7 +272,11 @@
         <p>Details</p>
       {/snippet}
       {#snippet input()}
-        <textarea bind:value={summary} class="textarea textarea-bordered" rows="8"></textarea>
+        <textarea
+          bind:value={summary}
+          oninput={persistDraft}
+          class="textarea textarea-bordered"
+          rows="8"></textarea>
       {/snippet}
     </Field>
     <div class="flex justify-end">

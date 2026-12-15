@@ -52,6 +52,13 @@
   const getBlossomContext = (context?: RichComposerContext) =>
     context?.blossomContext as BlossomUploadContext | undefined
 
+  const draftKey = $derived.by(() => {
+    if (mode === "edit" || mode === "inline" || compact || initialContent) return ""
+    const rootId = context?.rootEvent?.id
+    if (!rootId) return ""
+    return `git-comment:${rootId}`
+  })
+
   const submit = ({content, tags = []}: EventContent) => {
     if (disabled || submitting) return
 
@@ -79,6 +86,7 @@
         url={getUrl(context)}
         blossomContext={getBlossomContext(context)}
         content={initialContent}
+        {draftKey}
         {placeholder}
         {submitLabel}
         {autofocus}

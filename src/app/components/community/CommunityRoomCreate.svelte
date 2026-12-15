@@ -1,4 +1,5 @@
 <script lang="ts">
+  import {onDestroy} from "svelte"
   import {goto} from "$app/navigation"
   import {pubkey, publishThunk, repository, retryThunk, waitForAnyRelayAck} from "@welshman/app"
   import {makeEvent, THREAD, type TrustedEvent} from "@welshman/util"
@@ -30,6 +31,12 @@
   } from "@app/core/community-permissions"
   import {getCommunityScopedPublishRelays} from "@app/core/community-relays"
   import {signEventForPublication} from "@app/core/publication"
+  import {
+    clearComposerDraft,
+    flushComposerDraftSave,
+    readComposerDraft,
+    scheduleComposerDraftSave,
+  } from "@app/util/drafts"
   import {pushToast} from "@app/util/toast"
   import {makeExactCommunityRoomPath} from "@app/util/routes"
 
@@ -161,6 +168,9 @@
     }
 
     failedRoomPublishThunks.clear()
+    if (activeDraftAccount && activeDraftKey) {
+      clearComposerDraft(activeDraftAccount, activeDraftKey)
+    }
     repository.publish(thunk.event as TrustedEvent)
 
     pushToast({message: "Room published."})
@@ -170,6 +180,39 @@
   let roomName = $state("")
   let roomDescription = $state("")
   let loading = $state(false)
+  let activeDraftAccount = ""
+  let activeDraftKey = ""
+
+  const draftKey = $derived(community.address ? `create-room:${community.address}` : "")
+
+  const persistDraft = () => {
+    if (!activeDraftAccount || !activeDraftKey) return
+    scheduleComposerDraftSave(activeDraftAccount, activeDraftKey, {
+      fields: {name: roomName, description: roomDescription},
+    })
+  }
+
+  $effect(() => {
+    const nextAccount = $pubkey || ""
+    const nextKey = draftKey
+
+    if (activeDraftAccount && activeDraftKey) {
+      flushComposerDraftSave(activeDraftAccount, activeDraftKey)
+    }
+
+    activeDraftAccount = nextAccount
+    activeDraftKey = nextKey
+
+    const saved = nextAccount && nextKey ? readComposerDraft(nextAccount, nextKey)?.fields : undefined
+    roomName = saved?.name || ""
+    roomDescription = saved?.description || ""
+  })
+
+  onDestroy(() => {
+    if (activeDraftAccount && activeDraftKey) {
+      flushComposerDraftSave(activeDraftAccount, activeDraftKey)
+    }
+  })
 </script>
 
 <form class="column gap-4" onsubmit={preventDefault(createRoom)}>
@@ -194,7 +237,7 @@
       {#snippet input()}
         <label class="input input-bordered flex w-full items-center gap-2">
           <Icon icon={Hashtag} />
-          <input bind:value={roomName} class="grow" type="text" />
+          <input bind:value={roomName} oninput={persistDraft} class="grow" type="text" />
         </label>
       {/snippet}
     </Field>
@@ -203,8 +246,11 @@
         <p>Description</p>
       {/snippet}
       {#snippet input()}
-        <textarea bind:value={roomDescription} class="textarea textarea-bordered" rows="4"
-        ></textarea>
+        <textarea
+          bind:value={roomDescription}
+          oninput={persistDraft}
+          class="textarea textarea-bordered"
+          rows="4"></textarea>
       {/snippet}
     </Field>
   {:else}

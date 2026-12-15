@@ -1351,6 +1351,9 @@
           {onEscape}
           {onEditPrevious}
           content={eventToEdit?.content}
+          draftKey={eventToEdit || !communityAddress || !roomId
+            ? ""
+            : `room:${communityAddress}:${roomId}`}
           bind:this={compose} />
       {/key}
     {:else}
