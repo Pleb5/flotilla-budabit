@@ -142,3 +142,32 @@ export const stripAttachmentUrlLines = (content: string, attachments: PublishedA
     .join("\n")
     .trim()
 }
+
+export const extractPastedFiles = (event: ClipboardEvent): File[] => {
+  const data = event.clipboardData
+  if (!data || data.getData("text/plain")) return []
+
+  const files: File[] = []
+  if (data.items?.length) {
+    for (const item of Array.from(data.items)) {
+      if (item.kind === "file") {
+        const file = item.getAsFile()
+        if (file) files.push(file)
+      }
+    }
+  }
+
+  if (files.length === 0 && data.files?.length) {
+    files.push(...Array.from(data.files))
+  }
+
+  return files
+}
+
+export const hasDraggedFiles = (event: DragEvent): boolean =>
+  Boolean(event.dataTransfer?.types && Array.from(event.dataTransfer.types).includes("Files"))
+
+export const extractDroppedFiles = (event: DragEvent): File[] => {
+  const files = event.dataTransfer?.files
+  return files?.length ? Array.from(files) : []
+}

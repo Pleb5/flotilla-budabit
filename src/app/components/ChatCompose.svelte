@@ -25,6 +25,9 @@
   import {pushToast} from "@app/util/toast"
   import {
     appendAttachmentUrlsToContent,
+    extractDroppedFiles,
+    extractPastedFiles,
+    hasDraggedFiles,
     makeAttachmentImetaTag,
     makeDraftAttachment,
     makePublishedAttachment,
@@ -61,6 +64,8 @@
   const uploadStage = writable<BlossomUploadStage>("idle")
   let attachments = $state<DraftAttachment[]>([])
   let submitInFlight = $state(false)
+  let dragDepth = 0
+  let isDraggingFiles = $state(false)
   const draftId = crypto.randomUUID()
   let revision = 0
   let alive = true
@@ -83,11 +88,49 @@
     editor.then(ed => ed.chain().focus().run())
   }
 
-  const addFiles = (files?: FileList | null) => {
+  const addFiles = (files?: FileList | File[] | null) => {
     if (disabled || submitInFlight || !files?.length) return
 
     attachments = [...attachments, ...Array.from(files).map(makeDraftAttachment)]
     edited()
+  }
+
+  const handlePaste = (event: ClipboardEvent) => {
+    const files = extractPastedFiles(event)
+    if (files.length === 0) return
+
+    event.preventDefault()
+    addFiles(files)
+  }
+
+  const handleDragEnter = (event: DragEvent) => {
+    if (disabled || submitInFlight || !hasDraggedFiles(event)) return
+    event.preventDefault()
+    dragDepth += 1
+    isDraggingFiles = true
+  }
+
+  const handleDragOver = (event: DragEvent) => {
+    if (disabled || submitInFlight || !hasDraggedFiles(event)) return
+    event.preventDefault()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy"
+  }
+
+  const handleDragLeave = (event: DragEvent) => {
+    if (!isDraggingFiles) return
+    event.preventDefault()
+    dragDepth = Math.max(0, dragDepth - 1)
+    if (dragDepth === 0) isDraggingFiles = false
+  }
+
+  const handleDrop = (event: DragEvent) => {
+    dragDepth = 0
+    isDraggingFiles = false
+    const files = extractDroppedFiles(event)
+    if (files.length === 0) return
+
+    event.preventDefault()
+    addFiles(files)
   }
 
   const removeAttachment = (id: string) => {
@@ -294,7 +337,16 @@
     {disabledMessage}
   </div>
 {:else}
-  <form class="z-feature p-2" onsubmit={preventDefault(submit)}>
+  <form
+    class="z-feature p-2 transition-colors {isDraggingFiles
+      ? 'rounded-box bg-primary/5 ring-2 ring-primary/60'
+      : ''}"
+    onsubmit={preventDefault(submit)}
+    onpaste={handlePaste}
+    ondragenter={handleDragEnter}
+    ondragover={handleDragOver}
+    ondragleave={handleDragLeave}
+    ondrop={handleDrop}>
     <input
       bind:this={mediaInput}
       type="file"
