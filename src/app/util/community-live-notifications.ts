@@ -39,6 +39,7 @@ export const COMMUNITY_STREAM_TAG_PREFIX = "budabit-community:"
 export const DEFAULT_HIVETALK_BASE = "https://calls.budabit.club"
 export const CALL_LIFETIME_SECONDS = 4 * 60 * 60
 export const MAX_CLOCK_SKEW_SECONDS = 5 * 60
+const LIVE_ROW_REFRESH_MS = 30_000
 
 export const DEFAULT_TRUSTED_LIVE_STREAM_PROVIDER_PUBKEYS = [
   "cf45a6ba1363ad7ed213a078e710d24115ae721c9b47bd1ebf4458eaefb4c2a5",
@@ -210,11 +211,10 @@ export const parseLiveCallNotificationConfig = (
   }
 
   const expiresAt = (raw.expiresAt as number | undefined) ?? startedAt + CALL_LIFETIME_SECONDS
-  if (
-    expiresAt <= startedAt ||
-    expiresAt > startedAt + CALL_LIFETIME_SECONDS ||
-    expiresAt <= now
-  ) {
+  // Expiry bounds discovery only and there is no hard call length: a refreshed
+  // listing keeps its startedAt and moves expiresAt, so bound the TTL from now.
+  const maxExpiresAt = Math.max(startedAt, now) + CALL_LIFETIME_SECONDS + MAX_CLOCK_SKEW_SECONDS
+  if (expiresAt <= startedAt || expiresAt > maxExpiresAt || expiresAt <= now) {
     return null
   }
 
@@ -325,8 +325,14 @@ export const buildCommunityLiveCallNotificationRows = ({
     }
 
     if (!latest) continue
+    // An ended record (or an expired listing) is the latest state: no live row.
     const call = parseLiveCallNotificationConfig(latest.content, now)
     if (!call) continue
+
+    // Listing refreshes replace the event but not the call. Key the row by
+    // community + room and keep its time at the call's start, so a refresh
+    // neither creates a new row nor re-notifies.
+    const startedAt = Math.min(call.startedAt, latest.created_at || call.startedAt)
 
     const actor = normalizePubkey(call.startedBy || latest.pubkey)
     if (current && actor === current) continue
@@ -337,7 +343,7 @@ export const buildCommunityLiveCallNotificationRows = ({
     const directJoinUrl = buildHivetalkNotificationJoinUrl(call, viewerName)
 
     rows.push({
-      id: `community-call:${ref.community.address}:${latest.id}`,
+      id: `community-call:${ref.community.address}:${call.room}`,
       source: "community",
       sourceLabel: getNotificationSourceLabel("community"),
       type: "community",
@@ -348,7 +354,7 @@ export const buildCommunityLiveCallNotificationRows = ({
       actionLabel: "Join call in browser",
       path: directJoinUrl,
       readPath: communityPath,
-      createdAt: latest.created_at || call.startedAt,
+      createdAt: startedAt,
       actorPubkey: actor || undefined,
       eventId: latest.id,
       expandable: true,
@@ -626,9 +632,16 @@ export const createCommunityLiveNotificationRows = ({
     }
   })
 
+  // Re-evaluate periodically so expired listings stop showing as live even when
+  // no other input changes.
+  const nowSeconds = readable(Math.floor(Date.now() / 1000), set => {
+    const timer = setInterval(() => set(Math.floor(Date.now() / 1000)), LIVE_ROW_REFRESH_MS)
+    return () => clearInterval(timer)
+  })
+
   return derived(
-    [pubkey, communityRefs, liveEvents, profileListEvents, reportStates],
-    ([$pubkey, $refs, $events, $profileListEvents, $reportStates]) => {
+    [pubkey, communityRefs, liveEvents, profileListEvents, reportStates, nowSeconds],
+    ([$pubkey, $refs, $events, $profileListEvents, $reportStates, $now]) => {
       const currentPubkey = $pubkey || undefined
       const mutedPubkeys = $pubkey ? getMutes($pubkey) : []
       const viewerName = $pubkey ? displayProfileByPubkey($pubkey) || "" : ""
@@ -642,6 +655,7 @@ export const createCommunityLiveNotificationRows = ({
           currentPubkey,
           mutedPubkeys,
           viewerName,
+          now: $now,
         }),
         ...buildCommunityLiveStreamNotificationRows({
           refs: $refs,
@@ -650,6 +664,7 @@ export const createCommunityLiveNotificationRows = ({
           reportStates: $reportStates,
           currentPubkey,
           mutedPubkeys,
+          now: $now,
         }),
       ])
     },
