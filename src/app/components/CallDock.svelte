@@ -8,6 +8,7 @@
     dockedCall,
     handleDockedCallFrameLoad,
     handleDockedCallFrameReady,
+    maybeRenewDockedCallListing,
     finishDockedCallEnded,
     handleDockedCallEndResult,
     parseDockedCallEndedMessage,
@@ -101,6 +102,7 @@
       checking = true
       try {
         const ended = await checkDockedCallEnded()
+        if (!ended) await maybeRenewDockedCallListing()
         if (active && ended && $dockedCall?.id === currentCallId) {
           // A listing End for the exact joined (room, startedAt).
           closeDockedCall("ended_by_moderator", true, {

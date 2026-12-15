@@ -289,6 +289,7 @@ export const closeDockedCall = (
   probeNonce = ""
   clearStatusTimer()
   clearEndRequest()
+  cancelListingRenewal()
   dockedCall.set(undefined)
   if (notifyOwner) currentOwner?.notifyClosed(reason, detail)
 }
@@ -466,6 +467,7 @@ const postEndCall = (call: DockedCall) => {
     return false
   }
 
+  cancelListingRenewal()
   if (endRequest?.timer) clearTimeout(endRequest.timer)
   endRequest = {
     callId: call.id,
@@ -490,8 +492,10 @@ export const endDockedCallOnServer = async (request: DockedCallEndRequest) => {
   if (!call || !callFrameWindow || !isAuthorizedEndRequest(call, request)) return false
   if (endRequest?.callId === call.id) return true
 
-  // Keep the frame while verifying, so the widget's own close cannot race it.
+  // Keep the frame while verifying, so the widget's own close cannot race it,
+  // and stop listing renewal before anything else.
   verifyingEndForId = call.id
+  cancelListingRenewal()
   const verified = request.verifyModerator ? await request.verifyModerator() : true
   const current = get(dockedCall)
   if (verifyingEndForId === call.id) verifyingEndForId = ""
@@ -696,7 +700,10 @@ export type DockedCallListingEnd = {room: string; startedAt: number; endedBy?: s
  * startedAt from its live record. Resolves only for an End that matches the
  * exact joined (room, startedAt); anything else never tears down media.
  */
-export const checkDockedCallEnded = async (): Promise<DockedCallListingEnd | undefined> => {
+type DockedCallListing = {callId: string; eventId: string; config: Record<string, any>}
+
+/** Reads the docked call's own listing record (exact joined room/startedAt). */
+const readDockedCallListing = async (): Promise<DockedCallListing | undefined> => {
   const call = get(dockedCall)
   const runtime = runtimeContext
   const handler = getBridgeHandler("community:querySharedConfig")
@@ -705,17 +712,10 @@ export const checkDockedCallEnded = async (): Promise<DockedCallListingEnd | und
   const descriptors = getRuntimeDescriptors(runtime)
   if (descriptors.length === 0) return undefined
 
-  const ext = makeDockExtension(call, runtime)
-
   try {
     const result = await handler(
-      {
-        namespace: CALL_CONFIG_NAMESPACE,
-        key: CALL_CONFIG_KEY,
-        descriptors,
-        limit: 100,
-      },
-      ext,
+      {namespace: CALL_CONFIG_NAMESPACE, key: CALL_CONFIG_KEY, descriptors, limit: 100},
+      makeDockExtension(call, runtime),
     )
     const current = get(dockedCall)
     const config = result?.config
@@ -727,18 +727,137 @@ export const checkDockedCallEnded = async (): Promise<DockedCallListingEnd | und
     const startedAt = Number.isSafeInteger(config.startedAt) ? Number(config.startedAt) : 0
     if (config.status === "live" && startedAt && !current.startedAt) {
       dockedCall.update(value => (value?.id === current.id ? {...value, startedAt} : value))
-      return undefined
-    }
-    if (config.status !== "ended" || !current.startedAt || startedAt !== current.startedAt) {
+    } else if (!current.startedAt || startedAt !== current.startedAt) {
       return undefined
     }
 
-    return {
-      room: current.room,
-      startedAt,
-      ...(typeof config.endedBy === "string" && config.endedBy ? {endedBy: config.endedBy} : {}),
-    }
+    return {callId: current.id, eventId: String(result?.event?.id || ""), config}
   } catch {
     return undefined
+  }
+}
+
+export const checkDockedCallEnded = async (): Promise<DockedCallListingEnd | undefined> => {
+  const listing = await readDockedCallListing()
+  const call = get(dockedCall)
+  if (!listing || !call || listing.callId !== call.id || !call.startedAt) return undefined
+
+  if (listing.config.status === "live") {
+    noteLiveListing(listing)
+    return undefined
+  }
+  if (listing.config.status !== "ended") return undefined
+
+  return {
+    room: call.room,
+    startedAt: call.startedAt,
+    ...(typeof listing.config.endedBy === "string" && listing.config.endedBy
+      ? {endedBy: listing.config.endedBy}
+      : {}),
+  }
+}
+
+/**
+ * Listing renewal while docked (one scheduler per docked call, owned by the
+ * host so it survives route changes and widget unmounts). Like the widget, it
+ * re-publishes the same live listing with immutable startedAt and
+ * expiresAt = now + 4h, due 30-20 minutes before expiry, skipping when a
+ * fresher listing is already visible. It never runs once an End was requested
+ * and rechecks the exact live (room, startedAt) right before publishing; the
+ * bridge serializes it with End and rejects it if that End already exists.
+ */
+const LISTING_TTL_SECONDS = 4 * 60 * 60
+const RENEW_LEAD_SECONDS = 30 * 60
+const RENEW_JITTER_SECONDS = 10 * 60
+const RENEW_RETRY_SECONDS = 2 * 60
+
+type RenewalState = {
+  callId: string
+  expiresAt: number
+  dueAt: number
+  retryAfter: number
+  inFlight: boolean
+}
+
+let renewal: RenewalState | undefined
+
+const nowSeconds = () => Math.floor(Date.now() / 1000)
+
+const cancelListingRenewal = () => {
+  renewal = undefined
+}
+
+function noteLiveListing(listing: DockedCallListing) {
+  const expiresAt = Number(listing.config.expiresAt)
+  if (!Number.isSafeInteger(expiresAt)) return
+  if (renewal?.callId === listing.callId && renewal.expiresAt === expiresAt) return
+
+  renewal = {
+    callId: listing.callId,
+    expiresAt,
+    dueAt: expiresAt - RENEW_LEAD_SECONDS + Math.floor(Math.random() * RENEW_JITTER_SECONDS),
+    retryAfter: renewal?.callId === listing.callId ? renewal.retryAfter : 0,
+    inFlight: false,
+  }
+}
+
+const isRenewalBlocked = (call: DockedCall | undefined, callId: string) =>
+  !call ||
+  call.id !== callId ||
+  call.status !== "active" ||
+  Boolean(call.endState) ||
+  endRequest?.callId === callId ||
+  verifyingEndForId === callId ||
+  renewal?.callId !== callId
+
+export const maybeRenewDockedCallListing = async () => {
+  const call = get(dockedCall)
+  const runtime = runtimeContext
+  const state = renewal
+  const now = nowSeconds()
+  if (!call || !runtime || !call.startedAt || !state || state.callId !== call.id) return
+  if (state.inFlight || now < Math.max(state.dueAt, state.retryAfter)) return
+  if (isRenewalBlocked(call, state.callId)) return
+
+  state.inFlight = true
+  try {
+    const ext = makeDockExtension(call, runtime)
+    if (!(await canExtensionViewerModerateCommunity(ext))) {
+      state.retryAfter = nowSeconds() + RENEW_RETRY_SECONDS
+      return
+    }
+
+    // Recheck the exact live session immediately before publishing.
+    const listing = await readDockedCallListing()
+    if (isRenewalBlocked(get(dockedCall), state.callId)) return
+    if (!listing || listing.config.status !== "live" || !listing.eventId) return
+    const expiresAt = Number(listing.config.expiresAt)
+    if (Number.isSafeInteger(expiresAt) && expiresAt > nowSeconds() + RENEW_LEAD_SECONDS) {
+      noteLiveListing(listing)
+      return
+    }
+
+    const handler = getBridgeHandler("community:publishSharedConfig")
+    const descriptors = getRuntimeDescriptors(runtime)
+    if (!handler || descriptors.length === 0) return
+
+    const result = await handler(
+      {
+        namespace: CALL_CONFIG_NAMESPACE,
+        key: CALL_CONFIG_KEY,
+        descriptors,
+        config: {...listing.config, expiresAt: nowSeconds() + LISTING_TTL_SECONDS},
+        expectedRevision: listing.eventId,
+      },
+      ext,
+    )
+    if (result?.error) {
+      if (result.code === "CALL_ENDED") cancelListingRenewal()
+      else if (renewal?.callId === state.callId) {
+        renewal.retryAfter = nowSeconds() + RENEW_RETRY_SECONDS
+      }
+    }
+  } finally {
+    state.inFlight = false
   }
 }
