@@ -1287,56 +1287,52 @@ const normalizeCallRoomId = (value: unknown) =>
         .slice(0, 80)
     : ""
 
+export type JoinedCommunityCall = {room: string; startedAt?: number}
+
+const getConfigStartedAt = (config: any) =>
+  Number.isSafeInteger(config?.startedAt) && config.startedAt > 0 ? Number(config.startedAt) : 0
+
 /**
  * Each moderator has their own active-call record, so the newest record overall
- * can belong to a different room than the call the viewer joined. For a joined
- * room, return that room's newest record (live or ended) so another moderator's
- * newer record cannot hide its End.
+ * can belong to a different call than the one the viewer joined. For a joined
+ * call, return only that call's own record and never substitute an unrelated
+ * winner:
  *
- * End records carry the ended call's `room` (and `startedAt`) and match that
- * room exactly; an End for an older session of the room (`startedAt` before the
- * room's newest live listing) is ignored. Only legacy End records without a
- * room fall back to the room that was the newest live call when they were
- * published.
+ * - an End for the exact joined (room, startedAt) wins over any renewal of the
+ *   same session, whatever its created_at;
+ * - otherwise the newest live record of that (room, startedAt);
+ * - otherwise nothing (no record for the joined call is visible).
+ *
+ * When the joined startedAt is not known yet, it is taken from the newest live
+ * record of the room. Legacy End records without a room or startedAt are not
+ * matched: the SFU is the authority for ending a joined call.
  */
-const selectJoinedCallConfigEvent = (events: any[], joinedRoom: string) => {
-  const room = normalizeCallRoomId(joinedRoom)
+const selectJoinedCallConfigEvent = (events: any[], joined: JoinedCommunityCall) => {
+  const room = normalizeCallRoomId(joined.room)
   if (!room) return undefined
 
-  const ascending = events
-    .slice()
-    .sort((a, b) => (isPreferredEvent(a, b) ? 1 : isPreferredEvent(b, a) ? -1 : 0))
-  let newestLiveRoom = ""
-  let roomStartedAt = 0
-  let selected: any
+  const records = events
+    .map(event => ({event, config: parseSharedConfigContent(event)}))
+    .filter(({config}) => config && typeof config === "object")
+    .filter(({config}) => normalizeCallRoomId(config.room) === room)
+  const newestFirst = (a: {event: any}, b: {event: any}) =>
+    isPreferredEvent(a.event, b.event) ? -1 : isPreferredEvent(b.event, a.event) ? 1 : 0
+  const live = records.filter(({config}) => config.status === "live").sort(newestFirst)
+  const startedAt = joined.startedAt || getConfigStartedAt(live[0]?.config)
+  if (!startedAt) return undefined
 
-  for (const event of ascending) {
-    const config = parseSharedConfigContent(event)
-    if (!config || typeof config !== "object") continue
+  const end = records
+    .filter(({config}) => config.status === "ended" && getConfigStartedAt(config) === startedAt)
+    .sort(newestFirst)[0]
+  if (end) return end.event
 
-    const configRoom = normalizeCallRoomId(config.room)
-    const startedAt = Number.isSafeInteger(config.startedAt) ? Number(config.startedAt) : 0
-    if (config.status === "live" && configRoom) {
-      newestLiveRoom = configRoom
-      if (configRoom === room) {
-        selected = event
-        roomStartedAt = Math.max(roomStartedAt, startedAt)
-      }
-    } else if (config.status === "ended") {
-      const endsRoom = configRoom
-        ? configRoom === room && !(startedAt && roomStartedAt && startedAt < roomStartedAt)
-        : newestLiveRoom === room
-      if (endsRoom) selected = event
-    }
-  }
-
-  return selected
+  return live.find(({config}) => getConfigStartedAt(config) === startedAt)?.event
 }
 
 const selectCommunitySharedConfigEvent = (
   events: any[],
   resolved: ResolvedCommunityEventDescriptor[],
-  joinedCallRoom = "",
+  joinedCall?: JoinedCommunityCall,
 ) => {
   const authorized = events.filter(event =>
     isAuthorizedCommunitySharedConfigEvent({
@@ -1346,22 +1342,28 @@ const selectCommunitySharedConfigEvent = (
     }),
   )
 
-  return (
-    (joinedCallRoom ? selectJoinedCallConfigEvent(authorized, joinedCallRoom) : undefined) ||
-    authorized.reduce(
-      (current, event) => (isPreferredEvent(event, current) ? event : current),
-      undefined as any,
-    )
+  if (joinedCall?.room) return selectJoinedCallConfigEvent(authorized, joinedCall)
+
+  return authorized.reduce(
+    (current, event) => (isPreferredEvent(event, current) ? event : current),
+    undefined as any,
   )
 }
 
-const getJoinedCallRoom = (
+const getJoinedCall = (
   ext: LoadedExtension | undefined,
   request: {namespace: string; key: string},
-) =>
-  request.namespace === COMMUNITY_CALL_CONFIG_NAMESPACE && request.key === COMMUNITY_CALL_CONFIG_KEY
-    ? ext?.getJoinedCallRoom?.() || ""
-    : ""
+): JoinedCommunityCall | undefined => {
+  if (
+    request.namespace !== COMMUNITY_CALL_CONFIG_NAMESPACE ||
+    request.key !== COMMUNITY_CALL_CONFIG_KEY
+  ) {
+    return undefined
+  }
+
+  const joined = ext?.getJoinedCall?.()
+  return joined?.room ? joined : undefined
+}
 
 const SHARED_CONFIG_REFRESH_TTL_MS = 8_000
 const MAX_SHARED_CONFIG_REFRESH_SCOPES = 100
@@ -2459,8 +2461,8 @@ registerBridgeHandler("community:querySharedConfig", async (payload, ext) => {
       }),
       ...(refreshedResult?.events || []),
     ])
-    const joinedCallRoom = getJoinedCallRoom(ext, request)
-    const cachedSelected = selectCommunitySharedConfigEvent(cachedEvents, resolved, joinedCallRoom)
+    const joinedCall = getJoinedCall(ext, request)
+    const cachedSelected = selectCommunitySharedConfigEvent(cachedEvents, resolved, joinedCall)
 
     if (cachedSelected) {
       void refreshCommunitySharedConfig({
@@ -2498,7 +2500,7 @@ registerBridgeHandler("community:querySharedConfig", async (payload, ext) => {
     const selected = selectCommunitySharedConfigEvent(
       dedupeEvents([...cachedEvents, ...loadedResult.events]),
       resolved,
-      joinedCallRoom,
+      joinedCall,
     )
 
     if (!selected && !loadedResult.complete) throw makeCommunityQueryTimeoutError()
@@ -2623,7 +2625,7 @@ registerBridgeHandler("community:publishSharedConfig", async (payload, ext) => {
       const selected = selectCommunitySharedConfigEvent(
         dedupeEvents([...cachedEvents, ...loadedResult.events]),
         resolved,
-        getJoinedCallRoom(ext, request),
+        getJoinedCall(ext, request),
       )
       const currentRevision = selected?.id || null
       if (currentRevision !== request.expectedRevision) {
@@ -2672,7 +2674,11 @@ registerBridgeHandler("community:publishSharedConfig", async (payload, ext) => {
       (request.config as any).status === "ended"
     ) {
       try {
-        ext?.onCallEndPublished?.({room: normalizeCallRoomId((request.config as any).room)})
+        const endedConfig = request.config as any
+        ext?.onCallEndPublished?.({
+          room: normalizeCallRoomId(endedConfig.room),
+          ...(getConfigStartedAt(endedConfig) ? {startedAt: getConfigStartedAt(endedConfig)} : {}),
+        })
       } catch (error) {
         console.warn("[bridge] docked call end hook failed", error)
       }

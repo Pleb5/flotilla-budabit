@@ -42,6 +42,8 @@ export type DockedCall = {
   origin: string
   host: string
   room: string
+  /** startedAt of the joined call session, once learned from its listing. */
+  startedAt?: number
   title?: string
   allow: string
   communityAddress: string
@@ -364,12 +366,17 @@ const sameRoom = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
  * rights before publishing the ended record). Also end the docked HiveTalk
  * call server-side, so it takes effect at once instead of via the listing.
  */
-export const endDockedCallOnServer = (communityAddress: string, room: string) => {
+export const endDockedCallOnServer = (
+  communityAddress: string,
+  room: string,
+  startedAt?: number,
+) => {
   const call = get(dockedCall)
   if (!call || call.status !== "active" || !callFrameWindow) return false
   if (!communityAddress || call.communityAddress !== communityAddress) return false
-  // Legacy End records carry no room; they ended the call this viewer had joined.
-  if (room && !sameRoom(room, call.room)) return false
+  // Only an End naming the exact joined call (room, and startedAt when known).
+  if (!room || !sameRoom(room, call.room)) return false
+  if (startedAt && call.startedAt && startedAt !== call.startedAt) return false
   if (endCallSentForId === call.id) return true
 
   try {
@@ -420,9 +427,11 @@ export const updateDockedCallRuntimeContext = (
   runtimeContext = nextRuntimeContext
 }
 
-export const getDockedCallRoom = (communityAddress: string) => {
+export const getDockedCall = (communityAddress: string) => {
   const call = get(dockedCall)
-  return call && call.communityAddress === communityAddress ? call.room : undefined
+  return call && call.communityAddress === communityAddress
+    ? {room: call.room, ...(call.startedAt ? {startedAt: call.startedAt} : {})}
+    : undefined
 }
 
 export const setDockedCallExpanded = (expanded: boolean) => {
@@ -446,20 +455,23 @@ const getRuntimeDescriptors = (runtime: CommunityWidgetRuntimeContext) => {
   return Array.from(byKey.values())
 }
 
+export type DockedCallListingEnd = {room: string; startedAt: number; endedBy?: string}
+
 /**
- * Reads the community's active-call config on behalf of the docked call, so an
- * End is observed even while the call widget is not mounted (another route).
- * The joined room is passed so the bridge returns that room's own newest
- * record. Resolves true only for an authoritative "ended" record.
+ * Reads the docked call's own listing record (the bridge selects by the exact
+ * joined room/startedAt and never substitutes another call), so an End is
+ * observed even while the call widget is not mounted. Learns the session's
+ * startedAt from its live record. Resolves only for an End that matches the
+ * exact joined (room, startedAt); anything else never tears down media.
  */
-export const checkDockedCallEnded = async () => {
+export const checkDockedCallEnded = async (): Promise<DockedCallListingEnd | undefined> => {
   const call = get(dockedCall)
   const runtime = runtimeContext
   const handler = getBridgeHandler("community:querySharedConfig")
-  if (!call || !runtime || !handler) return false
+  if (!call || !runtime || !handler) return undefined
 
   const descriptors = getRuntimeDescriptors(runtime)
-  if (descriptors.length === 0) return false
+  if (descriptors.length === 0) return undefined
 
   const ext: LoadedWidgetExtension = {
     type: "widget",
@@ -467,7 +479,10 @@ export const checkDockedCallEnded = async () => {
     widget: call.widget,
     origin: call.origin,
     communityRuntimeContext: runtime,
-    getJoinedCallRoom: () => call.room,
+    getJoinedCall: () => ({
+      room: call.room,
+      ...(call.startedAt ? {startedAt: call.startedAt} : {}),
+    }),
   }
 
   try {
@@ -481,10 +496,27 @@ export const checkDockedCallEnded = async () => {
       ext,
     )
     const current = get(dockedCall)
-    if (!current || current.id !== call.id) return false
+    const config = result?.config
+    if (!current || current.id !== call.id || !config || typeof config !== "object") {
+      return undefined
+    }
+    if (typeof config.room !== "string" || !sameRoom(config.room, current.room)) return undefined
 
-    return result?.config?.status === "ended"
+    const startedAt = Number.isSafeInteger(config.startedAt) ? Number(config.startedAt) : 0
+    if (config.status === "live" && startedAt && !current.startedAt) {
+      dockedCall.update(value => (value?.id === current.id ? {...value, startedAt} : value))
+      return undefined
+    }
+    if (config.status !== "ended" || !current.startedAt || startedAt !== current.startedAt) {
+      return undefined
+    }
+
+    return {
+      room: current.room,
+      startedAt,
+      ...(typeof config.endedBy === "string" && config.endedBy ? {endedBy: config.endedBy} : {}),
+    }
   } catch {
-    return false
+    return undefined
   }
 }

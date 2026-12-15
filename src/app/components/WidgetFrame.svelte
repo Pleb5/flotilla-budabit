@@ -44,7 +44,7 @@
     dockedCall,
     endDockedCallOnServer,
     getCallKey,
-    getDockedCallRoom,
+    getDockedCall,
     openDockedCall,
     setDockedCallExpanded,
     updateDockedCallRuntimeContext,
@@ -220,7 +220,11 @@
     // Moderator End: end the docked call server-side first (once per call; the
     // post-publish hook dedupes), keeping the frame briefly so it lands.
     if (request?.endCall) {
-      endDockedCallOnServer(getCommunityContext()?.definitionAddress || "", request.room || "")
+      endDockedCallOnServer(
+        getCommunityContext()?.definitionAddress || "",
+        request.room || "",
+        request.startedAt,
+      )
     }
     ownedCallKey = ""
     closeDockedCallFromOwner(dockOwnerId)
@@ -659,9 +663,9 @@
         ...(deferredVisibility ? {onVisibilityRequest: handleVisibilityRequest} : {}),
         onOpenEmbeddedFrame: openEmbeddedFrame,
         onCloseEmbeddedFrame: closeEmbeddedFrame,
-        getJoinedCallRoom: () => getDockedCallRoom(getCommunityContext()?.definitionAddress || ""),
-        onCallEndPublished: ({room}) =>
-          endDockedCallOnServer(getCommunityContext()?.definitionAddress || "", room),
+        getJoinedCall: () => getDockedCall(getCommunityContext()?.definitionAddress || ""),
+        onCallEndPublished: ({room, startedAt}) =>
+          endDockedCallOnServer(getCommunityContext()?.definitionAddress || "", room, startedAt),
       }
       bridgeExtension = ext
       bridge = new ExtensionBridge(ext, {allowOpaqueOrigin: true})

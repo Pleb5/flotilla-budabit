@@ -90,22 +90,30 @@
 
     let active = true
     let checking = false
-    const timer = setInterval(async () => {
+    const tick = async () => {
       if (!active || checking) return
       checking = true
       try {
         const ended = await checkDockedCallEnded()
         if (active && ended && $dockedCall?.id === currentCallId) {
-          closeDockedCall("host")
+          // A listing End for the exact joined (room, startedAt).
+          closeDockedCall("ended_by_moderator", true, {
+            room: ended.room,
+            ...(ended.endedBy ? {endedBy: ended.endedBy} : {}),
+          })
           pushToast({message: "Call ended by moderator"})
         }
       } finally {
         checking = false
       }
-    }, END_CHECK_INTERVAL_MS)
+    }
+    // First read soon after joining learns the session's startedAt.
+    const first = setTimeout(() => void tick(), 2_000)
+    const timer = setInterval(() => void tick(), END_CHECK_INTERVAL_MS)
 
     return () => {
       active = false
+      clearTimeout(first)
       clearInterval(timer)
     }
   })

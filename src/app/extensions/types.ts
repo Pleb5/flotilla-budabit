@@ -345,10 +345,10 @@ export type LoadedWidgetExtension = {
   onVisibilityRequest?: (request: WidgetVisibilityRequest) => void
   onOpenEmbeddedFrame?: (request: WidgetEmbeddedFrameRequest) => void
   onCloseEmbeddedFrame?: (request?: WidgetEmbeddedFrameCloseRequest) => void
-  /** Internal host callback: room of the call this widget's community has docked. */
-  getJoinedCallRoom?: () => string | undefined
+  /** Internal host callback: the exact call (room, startedAt) docked for this widget. */
+  getJoinedCall?: () => {room: string; startedAt?: number} | undefined
   /** Internal host callback: a moderator published an ended active-call record. */
-  onCallEndPublished?: (end: {room: string}) => void
+  onCallEndPublished?: (end: {room: string; startedAt?: number}) => void
   /** Repository context when loaded for a specific repository */
   repoContext?: RepoContext
 }
