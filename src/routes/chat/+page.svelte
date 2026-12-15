@@ -1,6 +1,7 @@
 <script lang="ts">
   import {page} from "$app/stores"
   import {onDestroy} from "svelte"
+  import {X} from "@lucide/svelte"
   import InfoCircle from "@assets/icons/info-circle.svg?dataurl"
   import Magnifier from "@assets/icons/magnifier.svg?dataurl"
   import MenuDots from "@assets/icons/menu-dots.svg?dataurl"
@@ -49,6 +50,16 @@
           class="min-w-0 grow text-xs placeholder:text-xs"
           type="text"
           placeholder="Search conversations or people..." />
+        {#if term}
+          <button
+            type="button"
+            class="btn btn-circle btn-ghost btn-xs h-6 min-h-6 w-6 shrink-0"
+            aria-label="Clear search"
+            title="Clear search"
+            onclick={() => (term = "")}>
+            <X class="h-3.5 w-3.5" />
+          </button>
+        {/if}
       </label>
       <Button class="btn btn-primary btn-square btn-sm shrink-0" onclick={openMenu}>
         <Icon icon={MenuDots} size={4} />

@@ -1,6 +1,6 @@
 <script lang="ts">
   import {Button as GitButton, NewPRForm, toast} from "@nostr-git/ui"
-  import {GitPullRequest, SearchX, SlidersHorizontal} from "@lucide/svelte"
+  import {GitPullRequest, SearchX, SlidersHorizontal, X} from "@lucide/svelte"
   import {createSearch, pubkey} from "@welshman/app"
   import {GIT_STATUS_OPEN, getTagValue} from "@welshman/util"
   import {
@@ -261,6 +261,21 @@
   let authorFilter = $state<string>("")
   let showFilters = $state(true)
   let searchTerm = $state("")
+  let debouncedSearchTerm = $state("")
+
+  $effect(() => {
+    const value = searchTerm
+    if (!value.trim()) {
+      debouncedSearchTerm = ""
+      return
+    }
+
+    const timeout = setTimeout(() => {
+      debouncedSearchTerm = value
+    }, 150)
+
+    return () => clearTimeout(timeout)
+  })
   let selectedLabels = $state<string[]>([])
   let matchAllLabels = $state(false)
   let prSearchSource: PrListItem[] | null = null
@@ -846,7 +861,7 @@
       })
       prSearchSource = prList
     }
-    const trimmedSearchTerm = searchTerm.trim()
+    const trimmedSearchTerm = debouncedSearchTerm.trim()
     const searchResults = trimmedSearchTerm
       ? prSearchCache.searchOptions(trimmedSearchTerm)
       : prSearchItems
@@ -875,7 +890,7 @@
     }),
   )
   $effect(() => {
-    void [searchTerm, statusFilter, authorFilter, selectedLabels, matchAllLabels, sortBy]
+    void [debouncedSearchTerm, statusFilter, authorFilter, selectedLabels, matchAllLabels, sortBy]
     visiblePrCount = ITEMS_PER_PAGE
   })
 
@@ -961,6 +976,16 @@
         bind:value={searchTerm}
         type="text"
         placeholder="Search PRs..." />
+      {#if searchTerm}
+        <button
+          type="button"
+          class="btn btn-circle btn-ghost btn-xs h-6 min-h-6 w-6 shrink-0"
+          aria-label="Clear search"
+          title="Clear search"
+          onclick={() => (searchTerm = "")}>
+          <X class="h-3.5 w-3.5" />
+        </button>
+      {/if}
       <GitButton
         variant="ghost"
         size="sm"

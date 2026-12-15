@@ -6,7 +6,7 @@
     type IssueEvent,
     type LabelEvent,
   } from "@nostr-git/core/events"
-  import {Plus, SearchX, SlidersHorizontal} from "@lucide/svelte"
+  import {Plus, SearchX, SlidersHorizontal, X} from "@lucide/svelte"
   import {Address, getTagValue, GIT_STATUS_OPEN, getTag, type TrustedEvent} from "@welshman/util"
   import {createSearch, pubkey, repository} from "@welshman/app"
   import {sortBy} from "@welshman/lib"
@@ -1079,6 +1079,16 @@
         bind:value={searchTerm}
         type="text"
         placeholder="Search issues..." />
+      {#if searchTerm}
+        <button
+          type="button"
+          class="btn btn-circle btn-ghost btn-xs h-6 min-h-6 w-6 shrink-0"
+          aria-label="Clear search"
+          title="Clear search"
+          onclick={() => (searchTerm = "")}>
+          <X class="h-3.5 w-3.5" />
+        </button>
+      {/if}
       <GitButton
         variant="ghost"
         size="sm"

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type {Snippet} from "svelte"
   import {onMount} from "svelte"
+  import {X} from "@lucide/svelte"
   import {page} from "$app/stores"
   import MenuDots from "@assets/icons/menu-dots.svg?dataurl"
   import Magnifier from "@assets/icons/magnifier.svg?dataurl"
@@ -50,6 +51,16 @@
       class="min-w-0 grow text-[11px] placeholder:text-[11px]"
       type="text"
       placeholder="Search chats or people..." />
+    {#if term}
+      <button
+        type="button"
+        class="btn btn-circle btn-ghost btn-xs h-5 min-h-5 w-5 shrink-0"
+        aria-label="Clear search"
+        title="Clear search"
+        onclick={() => (term = "")}>
+        <X class="h-3 w-3" />
+      </button>
+    {/if}
   </label>
   <div class="overflow-auto">
     <ChatSearchResults {term} />
