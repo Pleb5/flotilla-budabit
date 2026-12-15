@@ -1,6 +1,6 @@
 <script lang="ts">
   import type {Instance} from "tippy.js"
-  import {hash, formatTimestampAsTime} from "@welshman/lib"
+  import {hash, formatTimestamp, formatTimestampAsTime} from "@welshman/lib"
   import type {TrustedEvent} from "@welshman/util"
   import {pubkey, signer, getPlaintext} from "@welshman/app"
   import {ensureDmPlaintext} from "@app/core/dm"
@@ -179,8 +179,14 @@
               </div>
             </Button>
           {/if}
-          <span class="whitespace-nowrap text-xs opacity-50"
-            >{formatTimestampAsTime(event.created_at)}</span>
+          <time
+            class="whitespace-nowrap text-xs opacity-50"
+            datetime={Number.isFinite(event.created_at)
+              ? new Date(event.created_at * 1000).toISOString()
+              : undefined}
+            title={formatTimestamp(event.created_at)}>
+            {formatTimestampAsTime(event.created_at)}
+          </time>
         </div>
       {/if}
       <div class="text-sm">

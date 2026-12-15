@@ -1,6 +1,6 @@
 <script lang="ts">
   import type {IssueEvent} from "@nostr-git/core/events"
-  import {formatTimestampRelative} from "@welshman/lib"
+  import {formatTimestamp, formatTimestampRelative} from "@welshman/lib"
   import {getTagValue} from "@welshman/util"
   import {CircleCheck, CircleDot, FileCode, MessageCircle, XCircle} from "@lucide/svelte"
   import ProfileName from "@app/components/ProfileName.svelte"
@@ -63,7 +63,15 @@
     </div>
 
     <div class="mt-0.5 truncate text-xs text-muted-foreground">
-      Opened {formatTimestampRelative(displayCreatedAt)} by
+      Opened
+      <time
+        datetime={Number.isFinite(displayCreatedAt)
+          ? new Date(displayCreatedAt * 1000).toISOString()
+          : undefined}
+        title={formatTimestamp(displayCreatedAt)}>
+        {formatTimestampRelative(displayCreatedAt)}
+      </time>
+      by
       <ProfileName pubkey={event.pubkey} relays={profileRelays} />
     </div>
   </div>

@@ -1,6 +1,12 @@
 <script lang="ts">
   import * as nip19 from "nostr-tools/nip19"
-  import {hash, now, formatTimestampAsTime, formatTimestampAsDate} from "@welshman/lib"
+  import {
+    hash,
+    now,
+    formatTimestamp,
+    formatTimestampAsTime,
+    formatTimestampAsDate,
+  } from "@welshman/lib"
   import {COMMENT, getTag, type TrustedEvent, type EventContent} from "@welshman/util"
   import {thunks} from "@welshman/app"
   import TapTarget from "@lib/components/TapTarget.svelte"
@@ -234,14 +240,19 @@
           <Button onclick={openProfile} class="text-sm font-bold" style="color: {colorValue}">
             {$profileDisplay}
           </Button>
-          <span class="text-xs opacity-50">
+          <time
+            class="text-xs opacity-50"
+            datetime={Number.isFinite(event.created_at)
+              ? new Date(event.created_at * 1000).toISOString()
+              : undefined}
+            title={formatTimestamp(event.created_at)}>
             {#if formatTimestampAsDate(event.created_at) === today}
               Today
             {:else}
               {formatTimestampAsDate(event.created_at)}
             {/if}
             at {formatTimestampAsTime(event.created_at)}
-          </span>
+          </time>
         </div>
       {/if}
       {#if replyParent}

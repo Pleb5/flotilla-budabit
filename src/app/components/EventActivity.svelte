@@ -1,5 +1,5 @@
 <script lang="ts">
-  import {max, formatTimestampRelative} from "@welshman/lib"
+  import {max, formatTimestamp, formatTimestampRelative} from "@welshman/lib"
   import {COMMENT, getAddress, isReplaceable} from "@welshman/util"
   import {deriveArray, deriveEventsById} from "@welshman/store"
   import type {Filter, TrustedEvent} from "@welshman/util"
@@ -97,9 +97,15 @@
     {replies.length === 1 ? "reply" : "replies"}
   </span>
 </div>
-<div class="btn btn-neutral btn-xs relative hidden rounded-full sm:flex">
+<div
+  class="btn btn-neutral btn-xs relative hidden rounded-full sm:flex"
+  title={formatTimestamp(lastActive)}>
   {#if $notifications.has(path)}
     <NotificationDot />
   {/if}
-  Active {formatTimestampRelative(lastActive)}
+  Active
+  <time
+    datetime={Number.isFinite(lastActive) ? new Date(lastActive * 1000).toISOString() : undefined}>
+    {formatTimestampRelative(lastActive)}
+  </time>
 </div>

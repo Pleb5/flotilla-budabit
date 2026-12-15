@@ -4,7 +4,7 @@
   import {Router} from "@welshman/router"
   import type {Filter, TrustedEvent} from "@welshman/util"
   import {deriveArray, deriveEventsAsc, deriveEventsById} from "@welshman/store"
-  import {formatTimestampRelative} from "@welshman/lib"
+  import {formatTimestamp, formatTimestampRelative} from "@welshman/lib"
   import {NOTE, COMMENT} from "@welshman/util"
   import {repository, loadRelayList} from "@welshman/app"
   import Button from "@lib/components/Button.svelte"
@@ -174,7 +174,13 @@
                 <ProfileName pubkey={badge.award.event.pubkey} />
               </div>
               <div class="mt-1 text-xs opacity-70">
-                {formatTimestampRelative(badge.award.event.created_at)}
+                <time
+                  datetime={Number.isFinite(badge.award.event.created_at)
+                    ? new Date(badge.award.event.created_at * 1000).toISOString()
+                    : undefined}
+                  title={formatTimestamp(badge.award.event.created_at)}>
+                  {formatTimestampRelative(badge.award.event.created_at)}
+                </time>
               </div>
             </div>
 
@@ -216,8 +222,17 @@
     </div>
   {/each}
   {#if $events.length > 0}
-    <Button onclick={viewEvent} class="badge badge-neutral">
-      Last active {formatTimestampRelative($events[0].created_at)}
+    <Button
+      onclick={viewEvent}
+      class="badge badge-neutral"
+      title={formatTimestamp($events[0].created_at)}>
+      Last active
+      <time
+        datetime={Number.isFinite($events[0].created_at)
+          ? new Date($events[0].created_at * 1000).toISOString()
+          : undefined}>
+        {formatTimestampRelative($events[0].created_at)}
+      </time>
     </Button>
   {/if}
 </div>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type {PullRequestEvent} from "@nostr-git/core/events"
-  import {formatTimestampRelative} from "@welshman/lib"
+  import {formatTimestamp, formatTimestampRelative} from "@welshman/lib"
   import {
     CircleCheck,
     CircleDot,
@@ -75,7 +75,15 @@
     </div>
 
     <div class="mt-0.5 truncate text-xs text-muted-foreground">
-      Opened {formatTimestampRelative(displayCreatedAt)} by
+      Opened
+      <time
+        datetime={Number.isFinite(displayCreatedAt)
+          ? new Date(displayCreatedAt * 1000).toISOString()
+          : undefined}
+        title={formatTimestamp(displayCreatedAt)}>
+        {formatTimestampRelative(displayCreatedAt)}
+      </time>
+      by
       <ProfileName pubkey={event.pubkey} relays={profileRelays} />
       {#if branchName}
         <span aria-hidden="true"> · </span>

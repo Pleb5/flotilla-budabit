@@ -1,6 +1,13 @@
 <script lang="ts">
   import cx from "classnames"
-  import {hash, now, displayList, formatTimestampAsTime, formatTimestampAsDate} from "@welshman/lib"
+  import {
+    hash,
+    now,
+    displayList,
+    formatTimestamp,
+    formatTimestampAsTime,
+    formatTimestampAsDate,
+  } from "@welshman/lib"
   import type {TrustedEvent, EventContent} from "@welshman/util"
   import {MESSAGE, COMMENT, getTag} from "@welshman/util"
   import {pubkey, displayProfileByPubkey} from "@welshman/app"
@@ -213,14 +220,25 @@
           <Button onclick={openProfile} class="text-sm font-bold" style="color: {colorValue}">
             {$profileDisplay}
           </Button>
-          <span class="text-xs opacity-50 sm:hidden"
-            >{formatTimestampAsTime(event.created_at)}</span>
-          <span class="hidden text-xs opacity-50 sm:inline">
+          <time
+            class="text-xs opacity-50 sm:hidden"
+            datetime={Number.isFinite(event.created_at)
+              ? new Date(event.created_at * 1000).toISOString()
+              : undefined}
+            title={formatTimestamp(event.created_at)}>
+            {formatTimestampAsTime(event.created_at)}
+          </time>
+          <time
+            class="hidden text-xs opacity-50 sm:inline"
+            datetime={Number.isFinite(event.created_at)
+              ? new Date(event.created_at * 1000).toISOString()
+              : undefined}
+            title={formatTimestamp(event.created_at)}>
             {#if formatTimestampAsDate(event.created_at) === today}Today{:else}{formatTimestampAsDate(
                 event.created_at,
               )}{/if}
             at {formatTimestampAsTime(event.created_at)}
-          </span>
+          </time>
         </div>
       {/if}
       <div class="w-full min-w-0" class:mt-2={showPubkey && event.kind !== MESSAGE}>
