@@ -60,6 +60,8 @@ export type DockedCall = {
 type DockedCallOwner = {
   id: string
   notifyClosed: (reason: DockedCallCloseReason, detail?: DockedCallCloseDetail) => void
+  /** Ask the owning widget for a fresh single-use ticket (`ui:embeddedFrameReady`). */
+  requestFreshTicket?: (room: string) => void
 }
 
 export type OpenDockedCallOptions = {
@@ -72,6 +74,7 @@ export type OpenDockedCallOptions = {
   runtimeContext?: CommunityWidgetRuntimeContext
   ownerId: string
   notifyClosed: (reason: DockedCallCloseReason, detail?: DockedCallCloseDetail) => void
+  requestFreshTicket?: (room: string) => void
 }
 
 export const dockedCall = writable<DockedCall | undefined>(undefined)
@@ -92,6 +95,9 @@ type PendingTicket = {value: string; postedOnLoad: boolean}
 
 let pendingTicket: PendingTicket | undefined
 let frameReady = false
+/** Document loads of the current call frame; > 1 means HiveTalk fully reloaded. */
+let frameLoadCount = 0
+let freshTicketRequestedForLoad = 0
 
 /**
  * Duplicate-tab guard. The host runs on its real origin (unlike the opaque
@@ -235,6 +241,7 @@ const postTicket = (value: string) => {
 export const handleDockedCallFrameLoad = (frameWindow: Window | null) => {
   callFrameWindow = frameWindow
   frameReady = false
+  frameLoadCount += 1
   if (!pendingTicket) return
 
   if (pendingTicket.postedOnLoad) {
@@ -249,9 +256,18 @@ export const handleDockedCallFrameLoad = (frameWindow: Window | null) => {
 export const handleDockedCallFrameReady = (frameWindow: Window | null) => {
   callFrameWindow = frameWindow
   frameReady = true
-  if (!pendingTicket) return
+  if (pendingTicket) {
+    if (postTicket(pendingTicket.value)) pendingTicket = undefined
+    return
+  }
 
-  if (postTicket(pendingTicket.value)) pendingTicket = undefined
+  // A full reload of the call document (not a recovered socket, which posts no
+  // new load) spent the previous ticket: ask the surviving owner for a fresh
+  // single-use one, once per reload. It arrives as an authOnly open.
+  const call = get(dockedCall)
+  if (!call || frameLoadCount < 2 || freshTicketRequestedForLoad === frameLoadCount) return
+  freshTicketRequestedForLoad = frameLoadCount
+  owner?.requestFreshTicket?.(call.room)
 }
 
 export const closeDockedCall = (
@@ -268,6 +284,8 @@ export const closeDockedCall = (
   callFrameWindow = null
   pendingTicket = undefined
   frameReady = false
+  frameLoadCount = 0
+  freshTicketRequestedForLoad = 0
   probeNonce = ""
   clearStatusTimer()
   clearEndRequest()
@@ -285,6 +303,7 @@ export const openDockedCall = ({
   runtimeContext: nextRuntimeContext,
   ownerId,
   notifyClosed,
+  requestFreshTicket,
 }: OpenDockedCallOptions) => {
   const parsed = new URL(request.url)
   const key = getCallKey(request.url)
@@ -314,7 +333,7 @@ export const openDockedCall = ({
   if (sameCall) {
     // The same call is already docked, e.g. a remounted widget joined again.
     // Keep the existing iframe instead of joining a second time.
-    owner = {id: ownerId, notifyClosed}
+    owner = {id: ownerId, notifyClosed, requestFreshTicket}
     if (nextRuntimeContext) runtimeContext = nextRuntimeContext
     dockedCall.set({...current, title: request.title || current.title, expanded: true})
     if (request.authTicket) {
@@ -330,10 +349,12 @@ export const openDockedCall = ({
   // frame that is opening the new call right now.
   if (current) closeDockedCall("host", owner?.id !== ownerId)
 
-  owner = {id: ownerId, notifyClosed}
+  owner = {id: ownerId, notifyClosed, requestFreshTicket}
   runtimeContext = nextRuntimeContext
   callFrameWindow = null
   frameReady = false
+  frameLoadCount = 0
+  freshTicketRequestedForLoad = 0
   pendingTicket = request.authTicket ? {value: request.authTicket, postedOnLoad: false} : undefined
   nextCallId += 1
   const id = `call-${Date.now()}-${nextCallId}`
