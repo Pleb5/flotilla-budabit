@@ -5,11 +5,12 @@ import {get} from "svelte/store"
 import * as nip19 from "nostr-tools/nip19"
 
 vi.mock("@lib/html", () => ({
-  copyToClipboard: vi.fn(),
+  copyTextToClipboard: vi.fn(),
 }))
 
 describe("toast", () => {
   afterEach(async () => {
+    vi.clearAllMocks()
     const {toast} = await import("./toast")
     toast.set([])
   })
@@ -52,15 +53,34 @@ describe("toast", () => {
   })
 
   describe("clip", () => {
-    it("calls copyToClipboard and pushToast", async () => {
-      const {copyToClipboard} = await import("@lib/html")
+    it("calls copyTextToClipboard and pushes a success toast when copying succeeds", async () => {
+      const {copyTextToClipboard} = await import("@lib/html")
       const {clip, toast} = await import("./toast")
 
-      clip("copied value")
+      vi.mocked(copyTextToClipboard).mockResolvedValue(true)
 
-      expect(copyToClipboard).toHaveBeenCalledWith("copied value")
+      const copied = await clip("copied value")
+
+      expect(copied).toBe(true)
+      expect(copyTextToClipboard).toHaveBeenCalledWith("copied value")
       const list = get(toast)
       expect(list.at(-1)?.message).toBe("Copied to clipboard!")
+    })
+
+    it("pushes an error toast and returns false when copying fails", async () => {
+      const {copyTextToClipboard} = await import("@lib/html")
+      const {clip, toast} = await import("./toast")
+
+      vi.mocked(copyTextToClipboard).mockResolvedValue(false)
+
+      const copied = await clip("copied value")
+
+      expect(copied).toBe(false)
+      expect(copyTextToClipboard).toHaveBeenCalledWith("copied value")
+      expect(get(toast).at(-1)).toMatchObject({
+        theme: "error",
+        message: "Could not copy to clipboard.",
+      })
     })
 
     it.each([
@@ -70,29 +90,39 @@ describe("toast", () => {
       nip19.neventEncode({id: "1".repeat(64), kind: 1618, relays: ["wss://repo.example.com"]}),
       nip19.naddrEncode({pubkey: "2".repeat(64), kind: 30617, identifier: "repo"}),
     ])("uses the Nostr copy confirmation for public identity %#", async value => {
-      const {copyToClipboard} = await import("@lib/html")
+      const {copyTextToClipboard} = await import("@lib/html")
       const {clip, toast} = await import("./toast")
 
-      clip(value)
+      vi.mocked(copyTextToClipboard).mockResolvedValue(true)
 
-      expect(copyToClipboard).toHaveBeenCalledWith(value)
+      const copied = await clip(value)
+
+      expect(copied).toBe(true)
+      expect(copyTextToClipboard).toHaveBeenCalledWith(value)
       expect(get(toast).at(-1)?.message).toBe("Nostr Event Link Copied")
     })
 
     it("keeps ordinary URL and private key copy messages unchanged", async () => {
+      const {copyTextToClipboard} = await import("@lib/html")
       const {clip, toast} = await import("./toast")
 
+      vi.mocked(copyTextToClipboard).mockResolvedValue(true)
+
       for (const value of ["https://example.com", nip19.nsecEncode(new Uint8Array(32).fill(7))]) {
-        clip(value)
+        expect(await clip(value)).toBe(true)
         expect(get(toast).at(-1)?.message).toBe("Copied to clipboard!")
       }
     })
 
     it("preserves explicitly requested copy feedback", async () => {
+      const {copyTextToClipboard} = await import("@lib/html")
       const {clip, toast} = await import("./toast")
 
-      clip("https://example.com", "URL copied")
+      vi.mocked(copyTextToClipboard).mockResolvedValue(true)
 
+      const copied = await clip("https://example.com", "URL copied")
+
+      expect(copied).toBe(true)
       expect(get(toast).at(-1)?.message).toBe("URL copied")
     })
   })
