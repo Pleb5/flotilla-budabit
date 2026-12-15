@@ -73,9 +73,14 @@
   let publishing = $state(false)
   let publishError = $state("")
   let loggedInLocally = $state(false)
+  let backupRevision = 0
+  let revealedKeyRevision = -1
 
   const generatedNpub = $derived(generatedPubkey ? npubEncode(generatedPubkey) : "")
-  const canContinueAfterBackup = $derived(didSaveBackup && confirmedBackup && !publishing)
+  const backupActionPending = $derived(copyingBackup || downloadingBackup)
+  const canContinueAfterBackup = $derived(
+    didSaveBackup && confirmedBackup && !backupActionPending && !publishing,
+  )
 
   const openLogin = () => {
     pushModal(LogIn)
@@ -106,12 +111,29 @@
   }
 
   const invalidateBackup = () => {
+    backupRevision += 1
+    revealedKeyRevision = -1
     didSaveBackup = false
     backupMethod = ""
     backupError = ""
     revealedKeyText = ""
     confirmedBackup = false
   }
+
+  const captureBackupSnapshot = () => ({
+    revision: backupRevision,
+    secret,
+    usePassword,
+    passphrase,
+    passphraseConfirm,
+  })
+
+  const isBackupSnapshotCurrent = (snapshot: ReturnType<typeof captureBackupSnapshot>) =>
+    backupRevision === snapshot.revision &&
+    secret === snapshot.secret &&
+    usePassword === snapshot.usePassword &&
+    passphrase === snapshot.passphrase &&
+    passphraseConfirm === snapshot.passphraseConfirm
 
   const toggleUsePassword = () => {
     usePassword = !usePassword
@@ -137,6 +159,7 @@
 
   const copyBackupKey = async () => {
     if (copyingBackup) return
+    const snapshot = captureBackupSnapshot()
     const built = buildBackupSecret()
     if (!built) return
 
@@ -145,6 +168,7 @@
 
     try {
       const copied = await clip(built.keyText)
+      if (!isBackupSnapshotCurrent(snapshot)) return
       if (!copied) {
         backupError =
           "Could not copy to clipboard automatically. Reveal your key below to copy it manually, or download the backup file."
@@ -160,6 +184,7 @@
 
   const downloadBackupKey = async () => {
     if (downloadingBackup) return
+    const snapshot = captureBackupSnapshot()
     const built = buildBackupSecret()
     if (!built) return
 
@@ -195,6 +220,7 @@
 
     try {
       const result = await saveTextFile("Nostr Secret Key.txt", cleanupBackupCopy(instructions))
+      if (!isBackupSnapshotCurrent(snapshot)) return
       if (!result.saved) {
         if (result.method === "cancelled") {
           backupError = "File save was cancelled. Save your key before continuing."
@@ -216,6 +242,7 @@
             : "Backup key download started. Verify the saved file before continuing.",
       })
     } catch {
+      if (!isBackupSnapshotCurrent(snapshot)) return
       backupError =
         "Could not save the backup file. Reveal your key below to copy it manually, or try copying to clipboard."
       pushToast({theme: "error", message: "Could not download backup file."})
@@ -227,6 +254,7 @@
   const toggleRevealBackupKey = () => {
     if (revealedKeyText) {
       revealedKeyText = ""
+      revealedKeyRevision = -1
       return
     }
 
@@ -235,10 +263,11 @@
 
     backupError = ""
     revealedKeyText = built.keyText
+    revealedKeyRevision = backupRevision
   }
 
   const confirmManualBackup = () => {
-    if (!revealedKeyText) return
+    if (!revealedKeyText || revealedKeyRevision !== backupRevision || backupActionPending) return
     didSaveBackup = true
     backupMethod = "manual"
     backupError = ""
@@ -395,6 +424,7 @@
               <input
                 bind:value={passphrase}
                 oninput={invalidateBackup}
+                disabled={backupActionPending || publishing}
                 class="grow"
                 type={showPassphrase ? "text" : "password"}
                 autocomplete="new-password" />
@@ -422,6 +452,7 @@
               <input
                 bind:value={passphraseConfirm}
                 oninput={invalidateBackup}
+                disabled={backupActionPending || publishing}
                 class="grow"
                 type={showPassphraseConfirm ? "text" : "password"}
                 autocomplete="new-password" />
@@ -460,14 +491,14 @@
         <Button
           class="btn btn-link btn-sm px-0 no-underline"
           data-testid="invite-reveal-key-btn"
-          disabled={publishing}
+          disabled={backupActionPending || publishing}
           onclick={toggleRevealBackupKey}>
           <Icon icon={revealedKeyText ? EyeClosed : Eye} size={4} />
           {revealedKeyText ? "Hide key" : "Reveal key to save manually"}
         </Button>
         <Button
           class="btn btn-link btn-sm px-0 no-underline"
-          disabled={publishing}
+          disabled={backupActionPending || publishing}
           onclick={toggleUsePassword}>
           {#if usePassword}
             Use plain nsec instead
@@ -496,7 +527,7 @@
             <Button
               class="btn btn-neutral btn-xs"
               data-testid="invite-manual-saved-btn"
-              disabled={publishing}
+              disabled={backupActionPending || publishing}
               onclick={confirmManualBackup}>
               I saved it
             </Button>
@@ -520,7 +551,7 @@
           type="checkbox"
           class="checkbox checkbox-primary mt-0.5"
           data-testid="invite-backup-confirm"
-          disabled={!didSaveBackup || publishing}
+          disabled={!didSaveBackup || backupActionPending || publishing}
           bind:checked={confirmedBackup} />
         <span>
           <span class="block font-semibold">I have backed up my private key</span>
