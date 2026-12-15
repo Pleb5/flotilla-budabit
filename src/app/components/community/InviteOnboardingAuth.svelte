@@ -15,7 +15,7 @@
   import UserPlus from "@assets/icons/user-plus.svg?dataurl"
   import UserRounded from "@assets/icons/user-rounded.svg?dataurl"
   import ShieldWarning from "@assets/icons/shield-warning.svg?dataurl"
-  import {downloadText, preventDefault} from "@lib/html"
+  import {preventDefault, saveTextFile} from "@lib/html"
   import Icon from "@lib/components/Icon.svelte"
   import Button from "@lib/components/Button.svelte"
   import Field from "@lib/components/Field.svelte"
@@ -64,6 +64,11 @@
   let showPassphrase = $state(false)
   let showPassphraseConfirm = $state(false)
   let didSaveBackup = $state(false)
+  let backupMethod = $state<"" | "copied" | "saved-file" | "downloaded" | "manual">("")
+  let backupError = $state("")
+  let revealedKeyText = $state("")
+  let copyingBackup = $state(false)
+  let downloadingBackup = $state(false)
   let confirmedBackup = $state(false)
   let publishing = $state(false)
   let publishError = $state("")
@@ -102,6 +107,9 @@
 
   const invalidateBackup = () => {
     didSaveBackup = false
+    backupMethod = ""
+    backupError = ""
+    revealedKeyText = ""
     confirmedBackup = false
   }
 
@@ -127,17 +135,36 @@
     return {keyText: nsecEncode(hexToBytes(secret)), encrypted: false}
   }
 
-  const copyBackupKey = () => {
+  const copyBackupKey = async () => {
+    if (copyingBackup) return
     const built = buildBackupSecret()
     if (!built) return
 
-    clip(built.keyText)
-    didSaveBackup = true
+    copyingBackup = true
+    backupError = ""
+
+    try {
+      const copied = await clip(built.keyText)
+      if (!copied) {
+        backupError =
+          "Could not copy to clipboard automatically. Reveal your key below to copy it manually, or download the backup file."
+        return
+      }
+
+      didSaveBackup = true
+      backupMethod = "copied"
+    } finally {
+      copyingBackup = false
+    }
   }
 
-  const downloadBackupKey = () => {
+  const downloadBackupKey = async () => {
+    if (downloadingBackup) return
     const built = buildBackupSecret()
     if (!built) return
+
+    downloadingBackup = true
+    backupError = ""
 
     const instructions = built.encrypted
       ? `
@@ -166,8 +193,55 @@
       place to look), and import your key.
       `
 
-    downloadText("Nostr Secret Key.txt", cleanupBackupCopy(instructions))
+    try {
+      const result = await saveTextFile("Nostr Secret Key.txt", cleanupBackupCopy(instructions))
+      if (!result.saved) {
+        if (result.method === "cancelled") {
+          backupError = "File save was cancelled. Save your key before continuing."
+        } else {
+          backupError =
+            "Could not save the backup file. Reveal your key below to copy it manually, or try copying to clipboard."
+          pushToast({theme: "error", message: "Could not download backup file."})
+        }
+        return
+      }
+
+      didSaveBackup = true
+      backupMethod = result.method === "file-picker" ? "saved-file" : "downloaded"
+      pushToast({
+        theme: "success",
+        message:
+          result.method === "file-picker"
+            ? "Backup key file saved."
+            : "Backup key download started. Verify the saved file before continuing.",
+      })
+    } catch {
+      backupError =
+        "Could not save the backup file. Reveal your key below to copy it manually, or try copying to clipboard."
+      pushToast({theme: "error", message: "Could not download backup file."})
+    } finally {
+      downloadingBackup = false
+    }
+  }
+
+  const toggleRevealBackupKey = () => {
+    if (revealedKeyText) {
+      revealedKeyText = ""
+      return
+    }
+
+    const built = buildBackupSecret()
+    if (!built) return
+
+    backupError = ""
+    revealedKeyText = built.keyText
+  }
+
+  const confirmManualBackup = () => {
+    if (!revealedKeyText) return
     didSaveBackup = true
+    backupMethod = "manual"
+    backupError = ""
   }
 
   const finishSignup = async () => {
@@ -367,6 +441,7 @@
         <Button
           class="btn {didSaveBackup ? 'btn-neutral' : 'btn-primary'}"
           data-testid="invite-download-key-btn"
+          disabled={downloadingBackup || copyingBackup || publishing}
           onclick={downloadBackupKey}>
           <Icon icon={ArrowDown} />
           {usePassword ? "Download encrypted key" : "Download key file"}
@@ -374,19 +449,69 @@
         <Button
           class="btn btn-outline"
           data-testid="invite-copy-key-btn"
+          disabled={copyingBackup || downloadingBackup || publishing}
           onclick={copyBackupKey}>
           <Icon icon={Copy} />
           {usePassword ? "Copy ncryptsec" : "Copy nsec"}
         </Button>
       </div>
 
-      <Button class="btn btn-link btn-sm self-start px-0 no-underline" onclick={toggleUsePassword}>
-        {#if usePassword}
-          Use plain nsec instead
-        {:else}
-          Protect backup with a password (NIP-49 ncryptsec)
-        {/if}
-      </Button>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <Button
+          class="btn btn-link btn-sm px-0 no-underline"
+          data-testid="invite-reveal-key-btn"
+          disabled={publishing}
+          onclick={toggleRevealBackupKey}>
+          <Icon icon={revealedKeyText ? EyeClosed : Eye} size={4} />
+          {revealedKeyText ? "Hide key" : "Reveal key to save manually"}
+        </Button>
+        <Button
+          class="btn btn-link btn-sm px-0 no-underline"
+          disabled={publishing}
+          onclick={toggleUsePassword}>
+          {#if usePassword}
+            Use plain nsec instead
+          {:else}
+            Protect backup with a password (NIP-49 ncryptsec)
+          {/if}
+        </Button>
+      </div>
+
+      {#if revealedKeyText}
+        <div
+          class="flex flex-col gap-2 rounded-box border border-base-content/15 bg-base-200/70 p-3"
+          data-testid="invite-revealed-key-box">
+          <textarea
+            readonly
+            rows="3"
+            aria-label={usePassword ? "Encrypted private key (ncryptsec)" : "Private key (nsec)"}
+            value={revealedKeyText}
+            class="textarea textarea-bordered w-full break-all font-mono text-xs"
+            onclick={event => event.currentTarget.select()}></textarea>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-xs opacity-75">
+              Select and copy or write down your {usePassword ? "ncryptsec" : "nsec"} in a safe
+              place, then confirm below.
+            </p>
+            <Button
+              class="btn btn-neutral btn-xs"
+              data-testid="invite-manual-saved-btn"
+              disabled={publishing}
+              onclick={confirmManualBackup}>
+              I saved it
+            </Button>
+          </div>
+        </div>
+      {/if}
+
+      {#if backupError}
+        <p
+          role="alert"
+          class="rounded-box border border-error/40 bg-error/10 p-3 text-xs text-error"
+          data-testid="invite-backup-error">
+          {backupError}
+        </p>
+      {/if}
 
       <label
         class="flex cursor-pointer items-start gap-3 rounded-box border border-base-content/15 bg-base-200/50 p-3 text-sm"
@@ -400,11 +525,15 @@
         <span>
           <span class="block font-semibold">I have backed up my private key</span>
           <span class="block text-xs opacity-75">
-            {#if didSaveBackup}
+            {#if didSaveBackup && backupMethod === "downloaded"}
+              Verify that "Nostr Secret Key.txt" finished downloading and is stored safely before
+              continuing.
+            {:else if didSaveBackup}
               Confirm you saved your {usePassword ? "ncryptsec and passphrase" : "nsec"} in a safe
               place before continuing.
             {:else}
-              Download or copy your key above to unlock this confirmation.
+              Download, copy, or reveal and confirm saving your key above to unlock this
+              confirmation.
             {/if}
           </span>
         </span>

@@ -31,16 +31,21 @@ export const getInteractiveCardTarget = (
   return interactive
 }
 
-export const copyToClipboard = (text: string) => {
+export const copyToClipboard = (text: string): boolean => {
   const {activeElement} = document
   const input = document.createElement("textarea")
 
   try {
-    input.innerHTML = text
+    input.value = text
+    input.setAttribute("readonly", "")
+    input.style.position = "fixed"
+    input.style.opacity = "0"
+    input.style.pointerEvents = "none"
     document.body.appendChild(input)
     input.select()
+    input.setSelectionRange(0, text.length)
 
-    const result = document.execCommand("copy")
+    const result = Boolean(document.execCommand("copy"))
 
     document.body.removeChild(input)
 
@@ -58,6 +63,19 @@ export const copyToClipboard = (text: string) => {
     console.error("Failed to copy to clipboard:", error)
     return false
   }
+}
+
+export const copyTextToClipboard = async (text: string): Promise<boolean> => {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch (error) {
+      console.error("navigator.clipboard.writeText failed, falling back:", error)
+    }
+  }
+
+  return copyToClipboard(text)
 }
 
 export type ScrollerOpts = {
@@ -128,18 +146,85 @@ export const isMobile =
 
 export const isAndroid = typeof navigator !== "undefined" && /android/i.test(navigator.userAgent)
 
-export const downloadText = (filename: string, text: string, type = "text/plain") => {
-  const blob = new Blob([text], {type})
-  const url = URL.createObjectURL(blob)
+export const downloadText = (filename: string, text: string, type = "text/plain"): boolean => {
+  let url = ""
   const a = document.createElement("a")
 
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  // WebKit may start Blob downloads asynchronously, especially on iOS.
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  try {
+    const blob = new Blob([text], {type})
+    url = URL.createObjectURL(blob)
+
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    // WebKit may start Blob downloads asynchronously, especially on iOS.
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return true
+  } catch (error) {
+    if (a.parentNode) {
+      document.body.removeChild(a)
+    }
+    if (url) {
+      URL.revokeObjectURL(url)
+    }
+    console.error("Failed to download text file:", error)
+    return false
+  }
+}
+
+export type SaveTextFileResult = {
+  saved: boolean
+  method: "file-picker" | "download" | "cancelled" | "failed"
+}
+
+type SaveFilePickerWindow = Window & {
+  showSaveFilePicker?: (options?: {
+    suggestedName?: string
+    types?: Array<{description?: string; accept: Record<string, string[]>}>
+  }) => Promise<{
+    createWritable: () => Promise<{
+      write: (data: string) => Promise<void>
+      close: () => Promise<void>
+    }>
+  }>
+}
+
+export const saveTextFile = async (
+  filename: string,
+  text: string,
+  type = "text/plain",
+): Promise<SaveTextFileResult> => {
+  const picker =
+    typeof window !== "undefined" ? (window as SaveFilePickerWindow).showSaveFilePicker : undefined
+
+  if (typeof picker === "function") {
+    try {
+      const extensionMatch = /\.[^.]+$/.exec(filename)
+      const extension = extensionMatch ? extensionMatch[0] : ".txt"
+      const handle = await picker({
+        suggestedName: filename,
+        types: [{description: "Text file", accept: {[type]: [extension]}}],
+      })
+      const writable = await handle.createWritable()
+      await writable.write(text)
+      await writable.close()
+      return {saved: true, method: "file-picker"}
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return {saved: false, method: "cancelled"}
+      }
+      if (error && typeof error === "object" && "name" in error && error.name === "AbortError") {
+        return {saved: false, method: "cancelled"}
+      }
+      console.error("showSaveFilePicker failed, falling back to browser download:", error)
+    }
+  }
+
+  return downloadText(filename, text, type)
+    ? {saved: true, method: "download"}
+    : {saved: false, method: "failed"}
 }
 
 export const isIntersecting = async (element: Element) =>
