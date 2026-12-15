@@ -314,6 +314,40 @@ export type WidgetEmbeddedFrameRequest = {
   url: string
   title?: string
   authTicket?: string
+  /** Deliver a fresh ticket to the already-open frame only; never open or remount. */
+  authOnly?: boolean
+  /** The exact call session the widget is joining. */
+  room?: string
+  startedAt?: number
+  /** The widget's validated live listing for this call (used for renewal). */
+  callConfig?: Record<string, unknown>
+  /** The widget asks the host to renew the listing while the call is docked. */
+  renewListing?: boolean
+}
+
+export type WidgetEmbeddedFrameOpenResult = {
+  /** The host renews the listing for this docked call; the widget must not. */
+  hostManagesRenewal?: boolean
+}
+
+export type WidgetEmbeddedFrameCloseResult =
+  | {
+      confirmed: true
+      room: string
+      startedAt?: number
+      endedAt?: number
+      endedBy?: string
+      message?: string
+    }
+  | {confirmed: false; reason: string; error: string}
+
+export type WidgetEmbeddedFrameCloseRequest = {
+  /** A moderator pressed End: end the embedded call server-side before closing. */
+  endCall?: boolean
+  /** Do not close: resolve with the SFU's End confirmation or refusal. */
+  awaitConfirmation?: boolean
+  room?: string
+  startedAt?: number
 }
 
 export type WidgetFrameState = {
@@ -336,8 +370,16 @@ export type LoadedWidgetExtension = {
   /** Internal host callback for SDK ui:resize requests. */
   onResizeRequest?: (request: WidgetResizeRequest) => void
   onVisibilityRequest?: (request: WidgetVisibilityRequest) => void
-  onOpenEmbeddedFrame?: (request: WidgetEmbeddedFrameRequest) => void
-  onCloseEmbeddedFrame?: () => void
+  onOpenEmbeddedFrame?: (
+    request: WidgetEmbeddedFrameRequest,
+  ) => WidgetEmbeddedFrameOpenResult | void
+  onCloseEmbeddedFrame?: (
+    request?: WidgetEmbeddedFrameCloseRequest,
+  ) => Promise<WidgetEmbeddedFrameCloseResult | void> | void
+  /** Internal host callback: the exact call (room, startedAt) docked for this widget. */
+  getJoinedCall?: () => {room: string; startedAt?: number} | undefined
+  /** Internal host callback: a moderator published an ended active-call record. */
+  onCallEndPublished?: (end: {room: string; startedAt?: number}) => void
   /** Repository context when loaded for a specific repository */
   repoContext?: RepoContext
 }

@@ -19,6 +19,7 @@
   import {ConfigProvider} from "@nostr-git/ui"
   import AppContainer from "@app/components/AppContainer.svelte"
   import ModalContainer from "@app/components/ModalContainer.svelte"
+  import CallDock from "@app/components/CallDock.svelte"
   import EventActions from "@app/components/EventActions.svelte"
   import ReactionSummary from "@app/components/ReactionSummary.svelte"
   import ThunkStatusOrDeleted from "@app/components/ThunkStatusOrDeleted.svelte"
@@ -2178,6 +2179,7 @@
       <AppContainer>
         {@render children()}
       </AppContainer>
+      <CallDock />
       <ModalContainer />
       <div class="tippy-target"></div>
       <NewNotificationSound />

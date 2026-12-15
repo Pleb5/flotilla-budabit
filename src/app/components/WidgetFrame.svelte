@@ -7,12 +7,13 @@
     CommunityWidgetRuntimeContext,
     LoadedWidgetExtension,
     SmartWidgetEvent,
+    WidgetEmbeddedFrameCloseRequest,
     WidgetEmbeddedFrameRequest,
     WidgetResizeRequest,
     WidgetVisibilityRequest,
     WidgetFrameState,
   } from "@app/extensions/types"
-  import {ExtensionBridge} from "@app/extensions/bridge"
+  import {ExtensionBridge, canExtensionViewerModerateCommunity} from "@app/extensions/bridge"
   import {
     extractBlossomHtmlHash,
     loadVerifiedBlossomWidgetHtml,
@@ -36,6 +37,21 @@
     WIDGET_SRCDOC_SANDBOX,
   } from "@app/extensions/url-policy"
   import {theme} from "@app/util/theme"
+  import {
+    attachDockedCallOwner,
+    closeDockedCall,
+    closeDockedCallFromOwner,
+    detachDockedCallOwner,
+    dockedCall,
+    endDockedCallOnServer,
+    getCallKey,
+    getDockedCall,
+    openDockedCall,
+    setDockedCallExpanded,
+    updateDockedCallRuntimeContext,
+    type DockedCallCloseDetail,
+    type DockedCallCloseReason,
+  } from "@app/call-dock"
   import WidgetPresentation from "./WidgetPresentation.svelte"
 
   type Props = {
@@ -129,12 +145,13 @@
   const appUrl = $derived(appUrls[appUrlIndex])
   const blossomHash = $derived(extractBlossomHtmlHash(appUrl))
   let verifiedSrcdoc = $state<string | undefined>(undefined)
-  let embeddedFrame = $state<
-    (WidgetEmbeddedFrameRequest & {origin: string; host: string}) | undefined
-  >(undefined)
-  let embeddedIframeRef: HTMLIFrameElement | undefined = $state()
-  let embeddedContainerRef: HTMLDivElement | undefined = $state()
-  let embeddedFullscreenError = $state("")
+  // The host-owned call iframe lives in the app-level CallDock so it survives
+  // navigation, home-slot remounts and widget reloads. This frame only owns it.
+  const dockOwnerId = `widget-frame-${Math.random().toString(36).slice(2)}`
+  let ownedCallKey = $state("")
+  const embeddedFrame = $derived(
+    ownedCallKey && $dockedCall?.key === ownedCallKey ? $dockedCall : undefined,
+  )
   const frameAllow = $derived.by(() => {
     const permissions = new Set(widget.permissions || [])
     // Widget artifacts can redirect to a CDN and contain nested call frames.
@@ -177,52 +194,54 @@
     bridgeExtension = undefined
   }
 
-  const closeEmbeddedFrame = (notifyWidget = false, reason: "user" | "host" = "host") => {
-    if (!embeddedFrame) return
-
-    embeddedFrame = undefined
-    embeddedFullscreenError = ""
-    if (notifyWidget) {
-      postBridgeEvent("ui:embeddedFrameClosed", {reason})
-    }
+  const notifyEmbeddedFrameClosed = (
+    reason: DockedCallCloseReason,
+    detail?: DockedCallCloseDetail,
+  ) => {
+    ownedCallKey = ""
+    postBridgeEvent("ui:embeddedFrameClosed", {reason, ...detail})
   }
+
+  const requestFreshTicket = (room: string, info: {startedAt?: number; reason: string}) =>
+    postBridgeEvent("ui:embeddedFrameReady", {room, ...info})
 
   const openEmbeddedFrame = (request: WidgetEmbeddedFrameRequest) => {
-    const parsed = new URL(request.url)
-    embeddedFullscreenError = ""
-    embeddedFrame = {
-      ...request,
-      origin: parsed.origin,
-      host: parsed.host,
-    }
+    const result = openDockedCall({
+      request,
+      allow: frameAllow,
+      communityAddress: getCommunityContext()?.definitionAddress || "",
+      pubkey: $pubkey || "",
+      widgetLineId,
+      widget,
+      runtimeContext: getCommunityRuntimeContext(),
+      ownerId: dockOwnerId,
+      notifyClosed: notifyEmbeddedFrameClosed,
+      requestFreshTicket,
+    })
+    ownedCallKey = getCallKey(request.url)
+    return result
   }
 
-  const postEmbeddedAuthTicket = () => {
-    if (!embeddedFrame?.authTicket || !embeddedIframeRef?.contentWindow) return
-
-    try {
-      embeddedIframeRef.contentWindow.postMessage(
-        {type: "budabit-community-call:authTicket", joinTicket: embeddedFrame.authTicket},
-        embeddedFrame.origin,
-      )
-    } catch {
-      // Ignore postMessage failures if embedded frame navigated away.
+  const closeEmbeddedFrame = (request?: WidgetEmbeddedFrameCloseRequest) => {
+    // Moderator End: forwarded to the SFU only for this frame's own docked call,
+    // after the bridge confirms the viewer moderates the community.
+    if (request?.endCall) {
+      const ext = bridgeExtension
+      const outcome = endDockedCallOnServer({
+        communityAddress: getCommunityContext()?.definitionAddress || "",
+        widgetLineId,
+        ownerId: dockOwnerId,
+        room: request.room || "",
+        startedAt: request.startedAt,
+        verifyModerator: () =>
+          ext ? canExtensionViewerModerateCommunity(ext) : Promise.resolve(false),
+      })
+      // Current widgets wait for the SFU outcome and never ask to close here:
+      // the dock closes only on confirmation, and a refusal keeps the call.
+      if (request.awaitConfirmation) return outcome
     }
-  }
-
-  const toggleEmbeddedFullscreen = async () => {
-    embeddedFullscreenError = ""
-    try {
-      if (document.fullscreenElement === embeddedContainerRef) {
-        await document.exitFullscreen()
-      } else if (embeddedContainerRef?.requestFullscreen) {
-        await embeddedContainerRef.requestFullscreen()
-      } else {
-        throw new Error("Fullscreen unavailable")
-      }
-    } catch {
-      embeddedFullscreenError = "Browser fullscreen is unavailable here."
-    }
+    ownedCallKey = ""
+    closeDockedCallFromOwner(dockOwnerId)
   }
 
   const resetFrameStateForLoad = () => {
@@ -237,7 +256,6 @@
     visibilityDecision = undefined
     visibilityDecisionKey = ""
     presentationTimedOut = false
-    closeEmbeddedFrame(false, "host")
     detachBridge()
   }
 
@@ -595,7 +613,21 @@
       syncBridgeOrigin(originOverride, iframeRef?.contentWindow)
     }
 
-    const payload = makeInitPayload()
+    const payload: ReturnType<typeof makeInitPayload> & {embeddedFrame?: unknown} =
+      makeInitPayload()
+    // A remounted widget of the line that owns the docked call re-attaches and
+    // restores its joined state (and renewal ownership) from this summary.
+    const docked = attachDockedCallOwner({
+      communityAddress: getCommunityContext()?.definitionAddress || "",
+      widgetLineId,
+      ownerId: dockOwnerId,
+      notifyClosed: notifyEmbeddedFrameClosed,
+      requestFreshTicket,
+    })
+    if (docked) {
+      ownedCallKey = docked.key
+      payload.embeddedFrame = docked.summary
+    }
     bridge?.updateCommunityContext(payload.communityContext, getCommunityRuntimeContext())
     const initPosted = postBridgeEvent("widget:init", payload)
     if (initPosted && !initSent) postBridgeEvent("widget:mounted", {timestamp: Date.now()})
@@ -658,7 +690,17 @@
         onResizeRequest: resizable ? handleResizeRequest : undefined,
         ...(deferredVisibility ? {onVisibilityRequest: handleVisibilityRequest} : {}),
         onOpenEmbeddedFrame: openEmbeddedFrame,
-        onCloseEmbeddedFrame: () => closeEmbeddedFrame(false, "host"),
+        onCloseEmbeddedFrame: closeEmbeddedFrame,
+        getJoinedCall: () =>
+          getDockedCall(getCommunityContext()?.definitionAddress || "", widgetLineId),
+        // The bridge verified moderation before publishing this End.
+        onCallEndPublished: ({room, startedAt}) =>
+          void endDockedCallOnServer({
+            communityAddress: getCommunityContext()?.definitionAddress || "",
+            widgetLineId,
+            room,
+            startedAt,
+          }),
       }
       bridgeExtension = ext
       bridge = new ExtensionBridge(ext, {allowOpaqueOrigin: true})
@@ -703,22 +745,6 @@
     if (!appUrl) return
 
     try {
-      if (
-        embeddedFrame &&
-        embeddedIframeRef?.contentWindow &&
-        event.source === embeddedIframeRef.contentWindow &&
-        event.origin === embeddedFrame.origin
-      ) {
-        if (event.data?.type === "budabit-community-call:ready") {
-          postEmbeddedAuthTicket()
-          return
-        }
-        if (event.data?.type === "budabit-community-call:left") {
-          closeEmbeddedFrame(true, "host")
-          return
-        }
-      }
-
       const {kind, type, action} = event.data || {}
 
       if (kind === "app-loaded" || (type === "event" && action === "widget:ready")) {
@@ -854,16 +880,25 @@
   $effect(() => {
     const address = getCommunityContext()?.definitionAddress || ""
     if (lastEmbeddedCommunityAddress && address && address !== lastEmbeddedCommunityAddress) {
-      closeEmbeddedFrame(true, "host")
+      if (untrack(() => $dockedCall?.communityAddress) === lastEmbeddedCommunityAddress) {
+        closeDockedCall("host")
+      }
     }
     lastEmbeddedCommunityAddress = address
   })
 
   $effect(() => {
-    if (!surfaceVisible && embeddedFrame) {
-      closeEmbeddedFrame(true, "host")
+    const address = getCommunityContext()?.definitionAddress || ""
+    const runtime = getCommunityRuntimeContext()
+    if (address && runtime) {
+      untrack(() => updateDockedCallRuntimeContext(address, widgetLineId, runtime))
     }
   })
+
+  // A community context-version bump (member list, report, relay or readiness change)
+  // makes widget visibility "pending" until the widget re-reports. That is not a
+  // reason to end a joined call: the call frame closes only on Leave, the call's
+  // own `left` message, a widget close request, or a community/account change.
 
   $effect(() => {
     const key = getCommunityContextKey()
@@ -899,7 +934,8 @@
     clearLoadWatchdog()
     clearContextPostTimer()
     if (themePostFrame !== undefined) cancelAnimationFrame(themePostFrame)
-    closeEmbeddedFrame(false, "host")
+    // Unmounting (navigation, home-slot remount) never ends a joined call.
+    detachDockedCallOwner(dockOwnerId)
     bridge?.post("widget:unmounting", {timestamp: Date.now()})
     detachBridge()
   })
@@ -989,43 +1025,18 @@
         onerror={onIframeError}></iframe>
     {/if}
   </div>
-  {#if embeddedFrame && surfaceVisible}
+  {#if embeddedFrame}
     <div
-      bind:this={embeddedContainerRef}
-      data-widget-embedded-surface="true"
-      class="mt-2 flex flex-col overflow-hidden rounded-xl border border-base-300 bg-neutral text-neutral-content">
-      <div class="flex flex-wrap items-center gap-2 border-b border-white/10 bg-black/80 px-3 py-2 text-xs">
-        <button
-          type="button"
-          class="btn btn-xs btn-outline border-white/25 text-white hover:bg-white/10"
-          onclick={toggleEmbeddedFullscreen}>
-          Full screen call
+      class="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-base-300 bg-base-200 px-3 py-2 text-xs"
+      role="status">
+      <span class="min-w-0 flex-1 truncate">
+        In call{embeddedFrame.title ? `: ${embeddedFrame.title}` : ""} · shown in the call dock
+      </span>
+      {#if !embeddedFrame.expanded}
+        <button type="button" class="btn btn-xs" onclick={() => setDockedCallExpanded(true)}>
+          Expand call
         </button>
-        <button
-          type="button"
-          class="btn btn-xs btn-outline border-white/25 text-white hover:bg-white/10"
-          onclick={() => closeEmbeddedFrame(true, "user")}>
-          Leave call
-        </button>
-        <span class="ml-auto truncate opacity-75" title={embeddedFrame.url}>
-          {embeddedFrame.title ? `${embeddedFrame.title} · ` : ""}{embeddedFrame.host}
-        </span>
-      </div>
-      {#if embeddedFullscreenError}
-        <div class="bg-warning/20 px-3 py-1 text-xs text-warning-content">
-          {embeddedFullscreenError}
-        </div>
       {/if}
-      <iframe
-        bind:this={embeddedIframeRef}
-        src={embeddedFrame.url}
-        title={embeddedFrame.title || embeddedFrame.host}
-        allow={frameAllow}
-        allowfullscreen
-        referrerpolicy="no-referrer"
-        onload={postEmbeddedAuthTicket}
-        class="w-full flex-1 border-0 bg-black"
-        style="height: clamp(460px, 65vw, 720px);"></iframe>
     </div>
   {/if}
 </WidgetPresentation>

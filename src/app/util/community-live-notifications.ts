@@ -39,6 +39,7 @@ export const COMMUNITY_STREAM_TAG_PREFIX = "budabit-community:"
 export const DEFAULT_HIVETALK_BASE = "https://calls.budabit.club"
 export const CALL_LIFETIME_SECONDS = 4 * 60 * 60
 export const MAX_CLOCK_SKEW_SECONDS = 5 * 60
+const LIVE_ROW_REFRESH_MS = 30_000
 
 export const DEFAULT_TRUSTED_LIVE_STREAM_PROVIDER_PUBKEYS = [
   "cf45a6ba1363ad7ed213a078e710d24115ae721c9b47bd1ebf4458eaefb4c2a5",
@@ -175,9 +176,19 @@ const normalizeHivetalkBase = (value: string) => {
   }
 }
 
+/** First NIP-40 `["expiration", "<digits>"]` tag as a safe positive integer. */
+const getNip40Expiration = (tags: string[][]) => {
+  const value = tags.find(tag => tag[0] === "expiration")?.[1]
+  if (typeof value !== "string" || !/^\d+$/.test(value)) return undefined
+  const parsed = Number(value)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
 export const parseLiveCallNotificationConfig = (
   content: string,
   now = Math.floor(Date.now() / 1000),
+  eventCreatedAt?: number,
+  eventTags: string[][] = [],
 ): LiveCallNotificationPayload | null => {
   let raw: Record<string, unknown>
   try {
@@ -209,14 +220,36 @@ export const parseLiveCallNotificationConfig = (
     return null
   }
 
-  const expiresAt = (raw.expiresAt as number | undefined) ?? startedAt + CALL_LIFETIME_SECONDS
+  // Listing expiry formula shared with the call widget (W1 README "Listing
+  // Expiry Formula") and Android. Expiry bounds discovery only; there is no hard
+  // call length: renewals keep startedAt and move expiresAt.
+  let eventTime = startedAt
+  if (eventCreatedAt !== undefined) {
+    if (
+      !Number.isSafeInteger(eventCreatedAt) ||
+      eventCreatedAt <= 0 ||
+      eventCreatedAt > now + MAX_CLOCK_SKEW_SECONDS
+    ) {
+      return null
+    }
+    eventTime = eventCreatedAt
+  }
+  if (startedAt > eventTime + MAX_CLOCK_SKEW_SECONDS) return null
+
+  const payloadExpiresAt = raw.expiresAt as number | undefined
+  const tagExpiration = getNip40Expiration(eventTags)
+  const expiresAt =
+    payloadExpiresAt !== undefined && tagExpiration !== undefined
+      ? Math.min(payloadExpiresAt, tagExpiration)
+      : (payloadExpiresAt ?? tagExpiration ?? startedAt + CALL_LIFETIME_SECONDS)
   if (
     expiresAt <= startedAt ||
-    expiresAt > startedAt + CALL_LIFETIME_SECONDS ||
-    expiresAt <= now
+    expiresAt > eventTime + CALL_LIFETIME_SECONDS + MAX_CLOCK_SKEW_SECONDS
   ) {
     return null
   }
+  // Expired: discovery hidden (never affects joined media).
+  if (expiresAt <= now) return null
 
   const roomPassword =
     typeof raw.roomPassword === "string" && raw.roomPassword.trim()
@@ -247,6 +280,7 @@ export const buildHivetalkNotificationJoinUrl = (
 ) => {
   const url = new URL("/join", normalizeHivetalkBase(call.hivetalkBase))
   url.searchParams.set("room", call.room)
+  url.searchParams.set("startedAt", String(call.startedAt))
   url.searchParams.set("roomPassword", call.roomPassword || "0")
   const cleanName = viewerName.trim().slice(0, 56)
   if (cleanName) url.searchParams.set("name", cleanName)
@@ -289,6 +323,21 @@ const getStreamHostPubkey = (event: TrustedEvent, trustedProviders: ReadonlySet<
   return normalizePubkey(host || "") || author
 }
 
+const isMatchingCallEnd = (event: TrustedEvent, call: LiveCallNotificationPayload) => {
+  try {
+    const config = JSON.parse(event.content)
+    return (
+      Boolean(config) &&
+      config.status === "ended" &&
+      typeof config.room === "string" &&
+      normalizeRoomId(config.room) === call.room &&
+      config.startedAt === call.startedAt
+    )
+  } catch {
+    return false
+  }
+}
+
 export const buildCommunityLiveCallNotificationRows = ({
   refs,
   events,
@@ -309,6 +358,7 @@ export const buildCommunityLiveCallNotificationRows = ({
     if (authorities.length === 0) continue
 
     let latest: TrustedEvent | undefined
+    const authorizedEvents: TrustedEvent[] = []
     for (const event of events) {
       if (event.kind !== COMMUNITY_CALL_CONFIG_KIND) continue
       if (getTagValue("d", event.tags) !== expectedD) continue
@@ -321,12 +371,26 @@ export const buildCommunityLiveCallNotificationRows = ({
       ) {
         continue
       }
+      authorizedEvents.push(event)
       if (isPreferredEvent(event, latest)) latest = event
     }
 
     if (!latest) continue
-    const call = parseLiveCallNotificationConfig(latest.content, now)
+    // An ended record (or an expired listing) is the latest state: no live row.
+    const call = parseLiveCallNotificationConfig(
+      latest.content,
+      now,
+      latest.created_at,
+      latest.tags,
+    )
     if (!call) continue
+    // Another moderator's End for this exact session wins over a later renewal.
+    if (authorizedEvents.some(event => isMatchingCallEnd(event, call))) continue
+
+    // Listing renewals replace the event but not the call. Key the row by
+    // community + room + startedAt (rooms can be reused) and keep its time at the
+    // call's start, so a renewal neither creates a new row nor re-notifies.
+    const startedAt = Math.min(call.startedAt, latest.created_at || call.startedAt)
 
     const actor = normalizePubkey(call.startedBy || latest.pubkey)
     if (current && actor === current) continue
@@ -337,7 +401,7 @@ export const buildCommunityLiveCallNotificationRows = ({
     const directJoinUrl = buildHivetalkNotificationJoinUrl(call, viewerName)
 
     rows.push({
-      id: `community-call:${ref.community.address}:${latest.id}`,
+      id: `community-call:${ref.community.address}:${call.room}:${call.startedAt}`,
       source: "community",
       sourceLabel: getNotificationSourceLabel("community"),
       type: "community",
@@ -348,7 +412,7 @@ export const buildCommunityLiveCallNotificationRows = ({
       actionLabel: "Join call in browser",
       path: directJoinUrl,
       readPath: communityPath,
-      createdAt: latest.created_at || call.startedAt,
+      createdAt: startedAt,
       actorPubkey: actor || undefined,
       eventId: latest.id,
       expandable: true,
@@ -626,9 +690,16 @@ export const createCommunityLiveNotificationRows = ({
     }
   })
 
+  // Re-evaluate periodically so expired listings stop showing as live even when
+  // no other input changes.
+  const nowSeconds = readable(Math.floor(Date.now() / 1000), set => {
+    const timer = setInterval(() => set(Math.floor(Date.now() / 1000)), LIVE_ROW_REFRESH_MS)
+    return () => clearInterval(timer)
+  })
+
   return derived(
-    [pubkey, communityRefs, liveEvents, profileListEvents, reportStates],
-    ([$pubkey, $refs, $events, $profileListEvents, $reportStates]) => {
+    [pubkey, communityRefs, liveEvents, profileListEvents, reportStates, nowSeconds],
+    ([$pubkey, $refs, $events, $profileListEvents, $reportStates, $now]) => {
       const currentPubkey = $pubkey || undefined
       const mutedPubkeys = $pubkey ? getMutes($pubkey) : []
       const viewerName = $pubkey ? displayProfileByPubkey($pubkey) || "" : ""
@@ -642,6 +713,7 @@ export const createCommunityLiveNotificationRows = ({
           currentPubkey,
           mutedPubkeys,
           viewerName,
+          now: $now,
         }),
         ...buildCommunityLiveStreamNotificationRows({
           refs: $refs,
@@ -650,6 +722,7 @@ export const createCommunityLiveNotificationRows = ({
           reportStates: $reportStates,
           currentPubkey,
           mutedPubkeys,
+          now: $now,
         }),
       ])
     },
