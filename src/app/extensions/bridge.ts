@@ -2567,6 +2567,113 @@ registerBridgeHandler("community:querySharedConfig", async (payload, ext) => {
   }
 })
 
+const sharedConfigWriteQueues = new Map<string, Promise<unknown>>()
+const lastSharedConfigCreatedAt = new Map<string, number>()
+
+const runSerializedSharedConfigWrite = <T>(key: string, write: () => Promise<T>): Promise<T> => {
+  const previous = sharedConfigWriteQueues.get(key) || Promise.resolve()
+  const next = previous.catch(() => undefined).then(write)
+  const settled = next.catch(() => undefined)
+  sharedConfigWriteQueues.set(key, settled)
+  void settled.then(() => {
+    if (sharedConfigWriteQueues.get(key) === settled) sharedConfigWriteQueues.delete(key)
+  })
+  return next
+}
+
+/** Strictly increasing per coordinate, so a later local write always replaces an earlier one. */
+const getNextSharedConfigCreatedAt = (key: string) => {
+  const createdAt = Math.max(
+    Math.floor(Date.now() / 1000),
+    (lastSharedConfigCreatedAt.get(key) || 0) + 1,
+  )
+  lastSharedConfigCreatedAt.set(key, createdAt)
+  return createdAt
+}
+
+type CallSessionWrite = {status: "live" | "ended"; room: string; startedAt: number}
+
+const isSameCallSession = (config: any, session: CallSessionWrite) =>
+  Boolean(config) &&
+  typeof config === "object" &&
+  normalizeCallRoomId(config.room) === session.room &&
+  getConfigStartedAt(config) === session.startedAt
+
+/**
+ * Rules for writes to the community-call listing:
+ * - an End for the exact (room, startedAt) already present makes another End a
+ *   no-op success and rejects any renewal of that session (it cannot resurrect);
+ * - a renewal (a live write for a session that already has a live record) must
+ *   not overwrite this account's own record of a different live call.
+ */
+const checkCallSessionWrite = ({
+  events,
+  resolved,
+  author,
+  session,
+  renewalOnly = false,
+}: {
+  events: any[]
+  resolved: ResolvedCommunityEventDescriptor[]
+  author: string
+  session: CallSessionWrite
+  renewalOnly?: boolean
+}): {existingEnd?: any; error?: Error} => {
+  if (!session.startedAt) return {}
+
+  const authorized = events
+    .filter(event =>
+      isAuthorizedCommunitySharedConfigEvent({
+        event,
+        descriptorAuthorities: resolved,
+        allowDescriptorChanges: true,
+      }),
+    )
+    .map(event => ({event, config: parseSharedConfigContent(event)}))
+  const existingEnd = authorized.find(
+    ({config}) => config?.status === "ended" && isSameCallSession(config, session),
+  )?.event
+
+  if (session.status === "ended") return renewalOnly ? {} : {existingEnd}
+  if (existingEnd) {
+    return {
+      error: Object.assign(new Error("This call has already ended"), {code: "CALL_ENDED"}),
+    }
+  }
+
+  const isRenewal = authorized.some(
+    ({config}) => config?.status === "live" && isSameCallSession(config, session),
+  )
+  const own = authorized
+    .filter(({event}) => normalizePubkey(event.pubkey || "") === author)
+    .reduce(
+      (current, entry) =>
+        !current || isPreferredEvent(entry.event, current.event) ? entry : current,
+      undefined as {event: any; config: any} | undefined,
+    )
+  if (isRenewal && own?.config?.status === "live" && !isSameCallSession(own.config, session)) {
+    return {
+      error: Object.assign(
+        new Error("Renewing this call would replace your listing of a different active call"),
+        {code: "CONFIG_REVISION_CONFLICT"},
+      ),
+    }
+  }
+
+  return {}
+}
+
+const notifyCallEndPublished = (ext: LoadedExtension | undefined, session: CallSessionWrite) => {
+  try {
+    ext?.onCallEndPublished?.({
+      room: session.room,
+      ...(session.startedAt ? {startedAt: session.startedAt} : {}),
+    })
+  } catch (error) {
+    console.warn("[bridge] docked call end hook failed", error)
+  }
+}
+
 registerBridgeHandler("community:publishSharedConfig", async (payload, ext) => {
   if (ext) console.log(`[bridge] community:publishSharedConfig from ${ext.id}`, payload)
   try {
@@ -2607,126 +2714,173 @@ registerBridgeHandler("community:publishSharedConfig", async (payload, ext) => {
       namespace: request.namespace,
       key: request.key,
     })
-    const event = {
-      kind: COMMUNITY_SHARED_CONFIG_KIND,
-      created_at: Math.floor(Date.now() / 1000),
-      content: JSON.stringify(request.config),
-      tags: [
-        ["d", identifier],
-        ["a", snapshot.definition.pointer.address],
-        ["namespace", request.namespace],
-        ["key", request.key],
-        ...request.descriptors.map(descriptor =>
-          descriptor.subtype
-            ? ["descriptor", String(descriptor.kind), descriptor.subtype]
-            : ["descriptor", String(descriptor.kind)],
-        ),
-      ],
-    }
-    await authenticateCommunityRelays(snapshot.publishRelays, {
-      priorityRelays: snapshot.relayHints,
-    })
-
-    if (request.expectedRevision !== undefined) {
-      const moderatorAuthors = Array.from(
-        new Set(
-          resolved
-            .flatMap(info => info.moderatorPubkeys)
-            .map(normalizePubkey)
-            .filter(Boolean),
-        ),
-      ).sort()
-      const filter = {
-        kinds: [COMMUNITY_SHARED_CONFIG_KIND],
-        authors: moderatorAuthors,
-        "#d": [identifier],
-        limit: MAX_NOSTR_QUERY_LIMIT,
-      }
-      const cachedEvents = queryCachedCommunitySharedConfigEvents({
-        identifier,
-        authors: moderatorAuthors,
-        limit: MAX_NOSTR_QUERY_LIMIT,
-      })
-      const loadedResult = await loadBridgeEventsWithStatus({
-        relays: snapshot.publishRelays,
-        filters: [filter],
-        authenticate: true,
-        priorityAuthRelays: snapshot.relayHints,
-        settle: "all",
-      })
-      if (!loadedResult.complete) throw makeCommunityQueryTimeoutError()
-
-      // Match the revision the widget was given by querySharedConfig.
-      const selected = selectCommunitySharedConfigEvent(
-        dedupeEvents([...cachedEvents, ...loadedResult.events]),
-        resolved,
-        getJoinedCall(ext, request),
-      )
-      const currentRevision = selected?.id || null
-      if (currentRevision !== request.expectedRevision) {
-        throw Object.assign(new Error("Shared community config changed before publishing"), {
-          code: "CONFIG_REVISION_CONFLICT",
-        })
-      }
-    }
-
-    // Shared state is authoritative only after relay acceptance. An optimistic
-    // repository entry would be returned by querySharedConfig after a failure.
-    const thunk = (publishThunk as any)({event, relays: snapshot.publishRelays, optimistic: false})
-    await thunk.complete
-    const successCount = Object.values(thunk.results || {}).filter(
-      (result: any) => result?.status === PublishStatus.Success,
-    ).length
-    if (successCount === 0) {
-      throw Object.assign(
-        new Error(
-          formatRelayPublishFailure(
-            Object.fromEntries(
-              Object.entries(thunk.results || {}).map(([relay, result]) => [
-                safeRelayEndpoint(relay),
-                result,
-              ]),
-            ) as any,
-            {
-              expectedRelays: snapshot.publishRelays.map(safeRelayEndpoint),
-              fallback: "Shared community config was not accepted by any relay",
-            },
-          ),
-        ),
-        {code: "COMMUNITY_CONFIG_PUBLISH_FAILED"},
-      )
-    }
-
-    if (thunk.event) repository.publish(thunk.event)
-
-    // A moderator (verified above) ended the call: let the host end the docked
-    // call server-side too, so it does not depend on participants polling.
-    if (
+    const isCallScope =
       request.namespace === COMMUNITY_CALL_CONFIG_NAMESPACE &&
-      request.key === COMMUNITY_CALL_CONFIG_KEY &&
-      request.config &&
-      typeof request.config === "object" &&
-      (request.config as any).status === "ended"
-    ) {
-      try {
-        const endedConfig = request.config as any
-        ext?.onCallEndPublished?.({
-          room: normalizeCallRoomId(endedConfig.room),
-          ...(getConfigStartedAt(endedConfig) ? {startedAt: getConfigStartedAt(endedConfig)} : {}),
-        })
-      } catch (error) {
-        console.warn("[bridge] docked call end hook failed", error)
-      }
-    }
+      request.key === COMMUNITY_CALL_CONFIG_KEY
+    const callConfig =
+      isCallScope && request.config && typeof request.config === "object"
+        ? (request.config as any)
+        : undefined
+    const callRoom = normalizeCallRoomId(callConfig?.room)
+    const callStartedAt = getConfigStartedAt(callConfig)
+    const callSession =
+      callConfig && (callConfig.status === "live" || callConfig.status === "ended") && callRoom
+        ? {status: callConfig.status as "live" | "ended", room: callRoom, startedAt: callStartedAt}
+        : undefined
 
-    return {
-      status: "ok",
-      eventId: thunk.event?.id,
-      relays: snapshot.publishRelays,
-      successCount,
-      contextSessionId: snapshot.contextSessionId,
-      contextVersion: snapshot.contextVersion,
-    }
+    const moderatorAuthors = Array.from(
+      new Set(
+        resolved
+          .flatMap(info => info.moderatorPubkeys)
+          .map(normalizePubkey)
+          .filter(Boolean),
+      ),
+    ).sort()
+
+    // Serialize this account's writes to the coordinate: a background renewal and
+    // an End never interleave, and each later write gets a later created_at.
+    return await runSerializedSharedConfigWrite(`${normalizedUser}:${identifier}`, async () => {
+      const event = {
+        kind: COMMUNITY_SHARED_CONFIG_KIND,
+        created_at: getNextSharedConfigCreatedAt(`${normalizedUser}:${identifier}`),
+        content: JSON.stringify(request.config),
+        tags: [
+          ["d", identifier],
+          ["a", snapshot.definition.pointer.address],
+          ["namespace", request.namespace],
+          ["key", request.key],
+          ...request.descriptors.map(descriptor =>
+            descriptor.subtype
+              ? ["descriptor", String(descriptor.kind), descriptor.subtype]
+              : ["descriptor", String(descriptor.kind)],
+          ),
+        ],
+      }
+      await authenticateCommunityRelays(snapshot.publishRelays, {
+        priorityRelays: snapshot.relayHints,
+      })
+
+      if (request.expectedRevision !== undefined || callSession) {
+        const filter = {
+          kinds: [COMMUNITY_SHARED_CONFIG_KIND],
+          authors: moderatorAuthors,
+          "#d": [identifier],
+          limit: MAX_NOSTR_QUERY_LIMIT,
+        }
+        const cachedEvents = queryCachedCommunitySharedConfigEvents({
+          identifier,
+          authors: moderatorAuthors,
+          limit: MAX_NOSTR_QUERY_LIMIT,
+        })
+        const loadedResult = await loadBridgeEventsWithStatus({
+          relays: snapshot.publishRelays,
+          filters: [filter],
+          authenticate: true,
+          priorityAuthRelays: snapshot.relayHints,
+          settle: "all",
+        })
+        if (!loadedResult.complete) throw makeCommunityQueryTimeoutError()
+
+        const knownEvents = dedupeEvents([...cachedEvents, ...loadedResult.events])
+
+        if (callSession) {
+          const check = checkCallSessionWrite({
+            events: knownEvents,
+            resolved,
+            author: normalizedUser,
+            session: callSession,
+          })
+          // An End for this exact session already exists: success, nothing to add.
+          if (check.existingEnd) {
+            notifyCallEndPublished(ext, callSession)
+            return {
+              status: "ok",
+              eventId: check.existingEnd.id,
+              relays: snapshot.publishRelays,
+              successCount: 0,
+              alreadyEnded: true,
+              contextSessionId: snapshot.contextSessionId,
+              contextVersion: snapshot.contextVersion,
+            }
+          }
+          if (check.error) throw check.error
+        }
+
+        if (request.expectedRevision !== undefined) {
+          // Match the revision the widget was given by querySharedConfig.
+          const selected = selectCommunitySharedConfigEvent(
+            knownEvents,
+            resolved,
+            getJoinedCall(ext, request),
+          )
+          const currentRevision = selected?.id || null
+          if (currentRevision !== request.expectedRevision) {
+            throw Object.assign(new Error("Shared community config changed before publishing"), {
+              code: "CONFIG_REVISION_CONFLICT",
+            })
+          }
+        }
+      }
+
+      // Recheck immediately before delivery: a renewal must never follow an End
+      // of its session that arrived meanwhile.
+      if (callSession?.status === "live") {
+        const latest = checkCallSessionWrite({
+          events: queryCachedCommunitySharedConfigEvents({identifier, authors: moderatorAuthors}),
+          resolved,
+          author: normalizedUser,
+          session: callSession,
+          renewalOnly: true,
+        })
+        if (latest.error) throw latest.error
+      }
+
+      // Shared state is authoritative only after relay acceptance. An optimistic
+      // repository entry would be returned by querySharedConfig after a failure.
+      const thunk = (publishThunk as any)({
+        event,
+        relays: snapshot.publishRelays,
+        optimistic: false,
+      })
+      await thunk.complete
+      const successCount = Object.values(thunk.results || {}).filter(
+        (result: any) => result?.status === PublishStatus.Success,
+      ).length
+      if (successCount === 0) {
+        throw Object.assign(
+          new Error(
+            formatRelayPublishFailure(
+              Object.fromEntries(
+                Object.entries(thunk.results || {}).map(([relay, result]) => [
+                  safeRelayEndpoint(relay),
+                  result,
+                ]),
+              ) as any,
+              {
+                expectedRelays: snapshot.publishRelays.map(safeRelayEndpoint),
+                fallback: "Shared community config was not accepted by any relay",
+              },
+            ),
+          ),
+          {code: "COMMUNITY_CONFIG_PUBLISH_FAILED"},
+        )
+      }
+
+      if (thunk.event) repository.publish(thunk.event)
+
+      // A moderator (verified above) ended the call: let the host end the docked
+      // call server-side too, so it does not depend on participants polling.
+      if (callSession?.status === "ended") notifyCallEndPublished(ext, callSession)
+
+      return {
+        status: "ok",
+        eventId: thunk.event?.id,
+        relays: snapshot.publishRelays,
+        successCount,
+        contextSessionId: snapshot.contextSessionId,
+        contextVersion: snapshot.contextVersion,
+      }
+    })
   } catch (err: any) {
     console.error("Error in community:publishSharedConfig bridge handler:", err)
     return {error: err.message, ...(err.code ? {code: err.code} : {})}
