@@ -49,28 +49,6 @@ export const selectedLineField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
-export const GIT_CODE_SNIPPET = 1337 as const;
-export const CREATE_CODE_SNIPPET_CONTEXT_KEY = "nostr-git:create-code-snippet";
-
-export interface CodeSnippetDraft {
-  content: string;
-  path: string;
-  name: string;
-  extension?: string;
-  language?: string;
-  startLine?: number;
-  endLine?: number;
-  commit?: string;
-  branch?: string;
-  repoAddress?: string;
-  repoUrl?: string;
-  repoRelays?: string[];
-}
-
-export type CreateCodeSnippetHandler = (
-  draft: CodeSnippetDraft
-) => Promise<void | boolean> | void | boolean;
-
 export function buildSelectionHash(start: number | null, end: number | null) {
   if (!start) return "";
   const normalizedStart = end ? Math.min(start, end) : start;

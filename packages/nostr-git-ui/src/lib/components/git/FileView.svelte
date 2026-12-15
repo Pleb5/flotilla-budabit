@@ -1783,42 +1783,6 @@
     }
   }
 
-  async function createPermalink(event?: MouseEvent) {
-    event?.stopPropagation();
-    refreshSelectionFromEditor();
-    showGutterMenu = false;
-
-    const evt = buildPermalinkEvent();
-    if (!evt) {
-      const missing = !repo ? "repo context" : "file path";
-      toast.push({
-        title: "Cannot create permalink",
-        description: `Missing ${missing}`,
-        variant: "destructive",
-      });
-      return;
-    }
-
-    try {
-      if (publish) {
-        const published = await publish(evt);
-        if (published === false) return;
-        toast.push({
-          title: "Permalink published",
-          description: "Permalink published successfully",
-        });
-        console.log("Permalink published successfully", evt);
-      } else {
-        await navigator.clipboard.writeText(JSON.stringify(evt));
-        toast.push({ title: "Permalink copied", description: "JSON copied to clipboard" });
-        console.log("Permalink copied to clipboard", evt);
-      }
-    } catch (e: any) {
-      console.error("Failed to create permalink", e);
-      pushErrorToast("Permalink failed", e, "Failed to create permalink.");
-    }
-  }
-
   function copyLinkToLines(event?: MouseEvent) {
     event?.stopPropagation();
     refreshSelectionFromEditor();
@@ -1969,17 +1933,7 @@
                 showFileMenu = false;
               }}
             >
-              Copy link
-            </button>
-            <button
-              class="w-full text-left px-3 py-2 text-sm hover:bg-secondary/50"
-              onclick={(event) => {
-                event.stopPropagation();
-                createPermalink(event);
-                showFileMenu = false;
-              }}
-            >
-              Create permalink
+              Copy permalink
             </button>
             <button
               class="w-full text-left px-3 py-2 text-sm hover:bg-secondary/50"
@@ -2079,16 +2033,6 @@
                     <Code2 class="h-3.5 w-3.5" />
                     Create snippet
                   </Button>
-                  {#if publish}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      class="h-7 px-2 text-xs"
-                      onclick={createPermalink}
-                    >
-                      Publish permalink
-                    </Button>
-                  {/if}
                   <Button
                     variant="ghost"
                     size="sm"
@@ -2144,12 +2088,6 @@
                     onclick={createSnippet}
                   >
                     Create snippet
-                  </button>
-                  <button
-                    class="w-full text-left px-3 py-2 text-sm hover:bg-secondary/50"
-                    onclick={createPermalink}
-                  >
-                    Publish permalink
                   </button>
                 </div>
               {/if}

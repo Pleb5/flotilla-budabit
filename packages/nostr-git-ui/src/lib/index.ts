@@ -129,11 +129,6 @@ export {
   type PrReviewDiffOptions,
 } from "./utils/prDiffUtils";
 export {
-  CREATE_CODE_SNIPPET_CONTEXT_KEY,
-  type CodeSnippetDraft,
-  type CreateCodeSnippetHandler,
-} from "./components/git/file-view-selection";
-export {
   getCodeMirrorThemeExtensions,
   getHighlightJs,
   getHighlightLanguageForPath,
