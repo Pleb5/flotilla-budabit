@@ -340,6 +340,8 @@ export type LoadedWidgetExtension = {
   onCloseEmbeddedFrame?: () => void
   /** Internal host callback: room of the call this widget's community has docked. */
   getJoinedCallRoom?: () => string | undefined
+  /** Internal host callback: a moderator published an ended active-call record. */
+  onCallEndPublished?: (end: {room: string}) => void
   /** Repository context when loaded for a specific repository */
   repoContext?: RepoContext
 }

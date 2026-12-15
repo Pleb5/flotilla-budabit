@@ -1291,8 +1291,13 @@ const normalizeCallRoomId = (value: unknown) =>
  * Each moderator has their own active-call record, so the newest record overall
  * can belong to a different room than the call the viewer joined. For a joined
  * room, return that room's newest record (live or ended) so another moderator's
- * newer record cannot hide its End. Ended records without a room apply to the
- * room that was the newest live call when they were published.
+ * newer record cannot hide its End.
+ *
+ * End records carry the ended call's `room` (and `startedAt`) and match that
+ * room exactly; an End for an older session of the room (`startedAt` before the
+ * room's newest live listing) is ignored. Only legacy End records without a
+ * room fall back to the room that was the newest live call when they were
+ * published.
  */
 const selectJoinedCallConfigEvent = (events: any[], joinedRoom: string) => {
   const room = normalizeCallRoomId(joinedRoom)
@@ -1302,6 +1307,7 @@ const selectJoinedCallConfigEvent = (events: any[], joinedRoom: string) => {
     .slice()
     .sort((a, b) => (isPreferredEvent(a, b) ? 1 : isPreferredEvent(b, a) ? -1 : 0))
   let newestLiveRoom = ""
+  let roomStartedAt = 0
   let selected: any
 
   for (const event of ascending) {
@@ -1309,11 +1315,18 @@ const selectJoinedCallConfigEvent = (events: any[], joinedRoom: string) => {
     if (!config || typeof config !== "object") continue
 
     const configRoom = normalizeCallRoomId(config.room)
+    const startedAt = Number.isSafeInteger(config.startedAt) ? Number(config.startedAt) : 0
     if (config.status === "live" && configRoom) {
       newestLiveRoom = configRoom
-      if (configRoom === room) selected = event
-    } else if (config.status === "ended" && (configRoom || newestLiveRoom) === room) {
-      selected = event
+      if (configRoom === room) {
+        selected = event
+        roomStartedAt = Math.max(roomStartedAt, startedAt)
+      }
+    } else if (config.status === "ended") {
+      const endsRoom = configRoom
+        ? configRoom === room && !(startedAt && roomStartedAt && startedAt < roomStartedAt)
+        : newestLiveRoom === room
+      if (endsRoom) selected = event
     }
   }
 
@@ -2648,6 +2661,22 @@ registerBridgeHandler("community:publishSharedConfig", async (payload, ext) => {
     }
 
     if (thunk.event) repository.publish(thunk.event)
+
+    // A moderator (verified above) ended the call: let the host end the docked
+    // call server-side too, so it does not depend on participants polling.
+    if (
+      request.namespace === COMMUNITY_CALL_CONFIG_NAMESPACE &&
+      request.key === COMMUNITY_CALL_CONFIG_KEY &&
+      request.config &&
+      typeof request.config === "object" &&
+      (request.config as any).status === "ended"
+    ) {
+      try {
+        ext?.onCallEndPublished?.({room: normalizeCallRoomId((request.config as any).room)})
+      } catch (error) {
+        console.warn("[bridge] docked call end hook failed", error)
+      }
+    }
 
     return {
       status: "ok",

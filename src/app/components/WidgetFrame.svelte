@@ -41,6 +41,7 @@
     closeDockedCallFromOwner,
     detachDockedCallOwner,
     dockedCall,
+    endDockedCallOnServer,
     getCallKey,
     getDockedCallRoom,
     openDockedCall,
@@ -648,6 +649,8 @@
         onOpenEmbeddedFrame: openEmbeddedFrame,
         onCloseEmbeddedFrame: closeEmbeddedFrame,
         getJoinedCallRoom: () => getDockedCallRoom(getCommunityContext()?.definitionAddress || ""),
+        onCallEndPublished: ({room}) =>
+          endDockedCallOnServer(getCommunityContext()?.definitionAddress || "", room),
       }
       bridgeExtension = ext
       bridge = new ExtensionBridge(ext, {allowOpaqueOrigin: true})

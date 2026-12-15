@@ -255,6 +255,7 @@ export const closeDockedCall = (reason: DockedCallCloseReason = "host", notifyOw
   frameReady = false
   probeNonce = ""
   clearStatusTimer()
+  clearEndingTimer()
   dockedCall.set(undefined)
   if (notifyOwner) currentOwner?.notifyClosed(reason)
 }
@@ -323,7 +324,71 @@ export const openDockedCall = ({
 export const closeDockedCallFromOwner = (ownerId: string) => {
   if (owner?.id !== ownerId) return
 
+  const call = get(dockedCall)
+  if (call && endingCallId === call.id) {
+    // The widget leaves right after its End; keep the frame briefly so the
+    // endCall request reaches HiveTalk (its `ended` message closes the dock).
+    owner = undefined
+    return
+  }
+
   closeDockedCall("host", false)
+}
+
+const END_CALL_GRACE_MS = 3_000
+
+let endingCallId = ""
+let endingTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearEndingTimer() {
+  if (endingTimer) clearTimeout(endingTimer)
+  endingTimer = undefined
+  endingCallId = ""
+}
+
+const sameRoom = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+/**
+ * A moderator ended the call from BudaBit (the bridge verified moderation
+ * rights before publishing the ended record). Also end the docked HiveTalk
+ * call server-side, so it takes effect at once instead of via the listing.
+ */
+export const endDockedCallOnServer = (communityAddress: string, room: string) => {
+  const call = get(dockedCall)
+  if (!call || call.status !== "active" || !callFrameWindow) return false
+  if (!communityAddress || call.communityAddress !== communityAddress) return false
+  // Legacy End records carry no room; they ended the call this viewer had joined.
+  if (room && !sameRoom(room, call.room)) return false
+
+  try {
+    // Strict target origin: only the docked HiveTalk origin can receive it.
+    callFrameWindow.postMessage(
+      {type: "budabit-community-call:endCall", room: call.room},
+      call.origin,
+    )
+  } catch {
+    return false
+  }
+
+  clearEndingTimer()
+  endingCallId = call.id
+  endingTimer = setTimeout(() => {
+    endingTimer = undefined
+    if (get(dockedCall)?.id === endingCallId) closeDockedCall("host")
+    endingCallId = ""
+  }, END_CALL_GRACE_MS)
+
+  return true
+}
+
+/** HiveTalk reported `budabit-community-call:ended` for the docked call. */
+export const isDockedCallEndedMessage = (data: unknown) => {
+  const call = get(dockedCall)
+  if (!call || !data || typeof data !== "object") return false
+  const message = data as {type?: unknown; room?: unknown}
+  if (message.type !== "budabit-community-call:ended") return false
+
+  return typeof message.room !== "string" || !message.room || sameRoom(message.room, call.room)
 }
 
 /** WidgetFrame unmounted: the call stays docked, but nobody is notified on close. */

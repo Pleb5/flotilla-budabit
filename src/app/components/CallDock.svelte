@@ -8,6 +8,7 @@
     dockedCall,
     handleDockedCallFrameLoad,
     handleDockedCallFrameReady,
+    isDockedCallEndedMessage,
     moveDockedCallHere,
     setCallMovedToAnotherTabHandler,
     setDockedCallExpanded,
@@ -51,6 +52,10 @@
 
     if (event.data?.type === "budabit-community-call:ready") {
       handleDockedCallFrameReady(iframeRef.contentWindow)
+    } else if (event.data?.type === "budabit-community-call:ended") {
+      if (!isDockedCallEndedMessage(event.data)) return
+      closeDockedCall("host")
+      pushToast({message: "Call ended by moderator"})
     } else if (event.data?.type === "budabit-community-call:left") {
       closeDockedCall("host")
     }
@@ -87,7 +92,7 @@
         const ended = await checkDockedCallEnded()
         if (active && ended && $dockedCall?.id === currentCallId) {
           closeDockedCall("host")
-          pushToast({message: "The community call was ended by a moderator."})
+          pushToast({message: "Call ended by moderator"})
         }
       } finally {
         checking = false
