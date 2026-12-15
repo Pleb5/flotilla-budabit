@@ -106,6 +106,7 @@ import {clearDeletionCache} from "@app/core/foreground-deletions"
 import {terminateGitWorker} from "@app/core/worker-singleton"
 import {terminateSharedWorkerManager} from "@app/core/worker-manager-singleton"
 import {clearUnlockedLocalKeySecrets} from "@app/core/session-storage"
+import {clearAllComposerDrafts} from "@app/util/drafts"
 import {deleteIndexedDB} from "@lib/util"
 import {getQuoteEventTags} from "@app/util/git-quote"
 import {getEventRelayHints, makeEventNevent} from "@app/util/event-links"
@@ -523,6 +524,7 @@ export const logout = async () => {
   Pool.get().clear()
 
   clearUnlockedLocalKeySecrets()
+  clearAllComposerDrafts()
   localStorage.clear()
 
   await bestEffortWithTimeout(kv.clear(), "Preferences clear", 2500)

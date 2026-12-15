@@ -1,6 +1,7 @@
 <script lang="ts">
   import {writable} from "svelte/store"
   import type {EventContent} from "@welshman/util"
+  import {pubkey} from "@welshman/app"
   import {isMobile, preventDefault} from "@lib/html"
   import GallerySend from "@assets/icons/gallery-send.svg?dataurl"
   import Plane from "@assets/icons/plane-2.svg?dataurl"
@@ -11,10 +12,16 @@
   import BlossomUploadStatus from "@app/components/BlossomUploadStatus.svelte"
   import ComposerAttachmentStrip from "@app/components/ComposerAttachmentStrip.svelte"
   import EditorContent from "@app/editor/EditorContent.svelte"
-  import {makeEditor} from "@app/editor"
+  import {makeEditor, plainTextToTiptapHTML} from "@app/editor"
   import type {BlossomUploadStage} from "@app/core/blossom"
   import {uploadFile} from "@app/core/commands"
   import {promptBlossomMirrorUploads} from "@app/util/blossom-mirror-prompt"
+  import {
+    clearComposerDraft,
+    flushComposerDraftSave,
+    readComposerDraft,
+    scheduleComposerDraftSave,
+  } from "@app/util/drafts"
   import {pushToast} from "@app/util/toast"
   import {
     appendAttachmentUrlsToContent,
@@ -33,6 +40,7 @@
       event: EventContent,
       submission: {revision: string; isCurrent: () => boolean},
     ) => Promise<boolean | void>
+    draftKey?: string
     disabled?: boolean
     disabledMessage?: string
     submitting?: boolean
@@ -40,6 +48,7 @@
 
   let {
     onSubmit,
+    draftKey = "",
     disabled = false,
     disabledMessage = "Direct messages are unavailable.",
     submitting = $bindable(false),
@@ -55,8 +64,18 @@
   const draftId = crypto.randomUUID()
   let revision = 0
   let alive = true
+  let suppressDraftUpdate = false
+  let draftLoadGeneration = 0
+  let activeDraftAccount = ""
+  let activeDraftKey = ""
+  let editorInstance: Awaited<typeof editor> | null = null
+
   const edited = () => {
     revision++
+    if (suppressDraftUpdate || !alive || !editorInstance) return
+    if (!activeDraftAccount || !activeDraftKey) return
+    const text = editorInstance.getText({blockSeparator: "\n"})
+    scheduleComposerDraftSave(activeDraftAccount, activeDraftKey, {text})
   }
 
   export const focus = () => {
@@ -156,6 +175,9 @@
     submitInFlight = true
     submitting = true
 
+    const submittedAccount = $pubkey || ""
+    const submittedDraftKey = draftKey
+
     try {
       const ed = await editor
       const messageText = ed.getText({blockSeparator: "\n"}).trim()
@@ -190,7 +212,15 @@
       }
 
       if (isCurrent()) {
-        ed.chain().clearContent().run()
+        if (submittedAccount && submittedDraftKey) {
+          clearComposerDraft(submittedAccount, submittedDraftKey)
+        }
+        suppressDraftUpdate = true
+        try {
+          ed.chain().clearContent().run()
+        } finally {
+          suppressDraftUpdate = false
+        }
         clearAttachments()
         uploadStage.set("idle")
       }
@@ -210,7 +240,38 @@
     inlineUploads: false,
   })
   editor.then(ed => {
-    if (alive) ed.on("update", edited)
+    if (!alive) return
+    editorInstance = ed
+    ed.on("update", edited)
+  })
+
+  $effect(() => {
+    const nextAccount = $pubkey || ""
+    const nextDraftKey = draftKey
+
+    if (activeDraftAccount && activeDraftKey) {
+      flushComposerDraftSave(activeDraftAccount, activeDraftKey)
+    }
+
+    activeDraftAccount = nextAccount
+    activeDraftKey = nextDraftKey
+
+    const generation = ++draftLoadGeneration
+    const savedText =
+      nextAccount && nextDraftKey ? readComposerDraft(nextAccount, nextDraftKey)?.text || "" : ""
+
+    void editor.then(ed => {
+      if (!alive || generation !== draftLoadGeneration) return
+      const currentText = ed.getText({blockSeparator: "\n"})
+      if (currentText === savedText) return
+
+      suppressDraftUpdate = true
+      try {
+        ed.commands.setContent(savedText ? plainTextToTiptapHTML(savedText) : "", false)
+      } finally {
+        suppressDraftUpdate = false
+      }
+    })
   })
 
   let attachmentPopover: Instance | undefined = $state()
@@ -219,6 +280,9 @@
 
   onDestroy(() => {
     alive = false
+    if (activeDraftAccount && activeDraftKey) {
+      flushComposerDraftSave(activeDraftAccount, activeDraftKey)
+    }
     editor.then(ed => ed.off("update", edited))
     clearAttachments()
   })

@@ -57,6 +57,11 @@
   import {signEventForPublication} from "@app/core/publication"
   import {pushModal} from "@app/util/modal"
   import {popToast, pushToast} from "@app/util/toast"
+  import {
+    flushComposerDraftSave,
+    readComposerDraft,
+    scheduleComposerDraftSave,
+  } from "@app/util/drafts"
   import ProfileDetail from "@app/components/ProfileDetail.svelte"
 
   type Props = {
@@ -76,6 +81,7 @@
     if (others.length === 1) return others[0]
     return undefined
   })
+  const dmDraftKey = $derived(recipientPubkey ? `dm:${recipientPubkey}` : "")
   const history = $derived($dmHistoryState.get(recipientPubkey || "") || emptyDmHistory)
 
   const selfRelayList = $derived($messagingRelayListsByPubkey.get($pubkey!))
@@ -182,6 +188,7 @@
 
   const failedDmPublishThunks = new SvelteMap<string, ReturnType<typeof publishThunk>>()
   let replyTarget = $state<TrustedEvent | undefined>()
+  let pendingDraftReplyId = $state<string | undefined>()
   let sendingReply = $state(false)
   let composingSend = $state(false)
   let returnToMessageId = $state<string | undefined>()
@@ -204,8 +211,16 @@
       !isDmReplyTarget(event, $pubkey, recipientPubkey)
     )
       return
+    pendingDraftReplyId = undefined
     replyTarget = event
+    if (dmDraftKey) scheduleComposerDraftSave($pubkey, dmDraftKey, {replyTo: event.id})
     compose?.focus()
+  }
+
+  const clearReplyTarget = () => {
+    pendingDraftReplyId = undefined
+    replyTarget = undefined
+    if ($pubkey && dmDraftKey) scheduleComposerDraftSave($pubkey, dmDraftKey, {replyTo: undefined})
   }
   const jumpToMessage = async (id: string) => {
     const index = sortedMessages.findIndex(message => message.id === id)
@@ -477,10 +492,28 @@
   })
 
   $effect(() => {
+    if (!pendingDraftReplyId || !$pubkey || !recipientPubkey) return
+    const targetId = pendingDraftReplyId
+    const match = sortedMessages.find(
+      message => message.id === targetId && isDmReplyTarget(message, $pubkey, recipientPubkey),
+    )
+    if (match) {
+      replyTarget = match
+      pendingDraftReplyId = undefined
+    }
+  })
+
+  $effect(() => {
     const chatId = `${$pubkey}:${recipientPubkey}`
     if (chatId !== activeChatId) {
+      if (activeChatId) {
+        const [prevAccount, prevPeer] = activeChatId.split(":")
+        if (prevAccount && prevPeer) flushComposerDraftSave(prevAccount, `dm:${prevPeer}`)
+      }
       activeChatId = chatId
       replyTarget = undefined
+      pendingDraftReplyId =
+        $pubkey && dmDraftKey ? readComposerDraft($pubkey, dmDraftKey)?.replyTo : undefined
       returnToMessageId = undefined
       highlightedMessageId = undefined
       pendingParentId = undefined
@@ -726,12 +759,13 @@
       <Button
         class="btn btn-ghost btn-sm"
         disabled={sendingReply || composingSend}
-        onclick={() => (replyTarget = undefined)}>Cancel reply</Button>
+        onclick={clearReplyTarget}>Cancel reply</Button>
     </div>
   {/if}
   <ChatCompose
     bind:this={compose}
     bind:submitting={composingSend}
+    draftKey={dmDraftKey}
     {onSubmit}
     disabled={!canSend && failedDmPublishThunks.size === 0}
     disabledMessage={composeDisabledMessage} />

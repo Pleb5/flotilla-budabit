@@ -10,6 +10,7 @@
   import ProfileCircle from "@app/components/ProfileCircle.svelte"
   import {makeChatPath} from "@app/util/routes"
   import {notifications} from "@app/util/notifications"
+  import {composerDraftsVersion, readComposerDraft} from "@app/util/drafts"
 
   interface Props {
     id: string
@@ -23,6 +24,12 @@
 
   const others = $derived(remove($pubkey!, props.pubkeys))
   const peerPubkey = $derived(others[0])
+  const draftRecipientPubkey = $derived(peerPubkey || (others.length === 0 ? $pubkey : undefined))
+  const draftPreview = $derived.by(() => {
+    void $composerDraftsVersion
+    if (!$pubkey || !draftRecipientPubkey) return ""
+    return readComposerDraft($pubkey, `dm:${draftRecipientPubkey}`)?.text?.replace(/\s+/g, " ").trim() || ""
+  })
   const profileRelays = $derived(
     normalizeRelayUrls([
       ...(props.relays?.length ? props.relays : $chatProfileRelays),
@@ -104,17 +111,23 @@
         {/if}
       </div>
       <p class="overflow-hidden text-ellipsis whitespace-nowrap text-sm">
-        <span class="opacity-70">
-          {#if latestMessage?.pubkey === $pubkey}
-            You:
-          {/if}
-        </span>
-        {#if previewDecrypting}
-          <span class="inline-block h-3 w-32 animate-pulse rounded bg-base-200 align-middle"></span>
-        {:else if previewDecryptFailed}
-          <span class="text-xs opacity-60">Encrypted message</span>
+        {#if !active && draftPreview}
+          <span class="font-medium text-warning">Draft:</span>
+          <span class="opacity-80">{draftPreview}</span>
         {:else}
-          {previewText}
+          <span class="opacity-70">
+            {#if latestMessage?.pubkey === $pubkey}
+              You:
+            {/if}
+          </span>
+          {#if previewDecrypting}
+            <span class="inline-block h-3 w-32 animate-pulse rounded bg-base-200 align-middle"
+            ></span>
+          {:else if previewDecryptFailed}
+            <span class="text-xs opacity-60">Encrypted message</span>
+          {:else}
+            {previewText}
+          {/if}
         {/if}
       </p>
       {#if latestMessage}
