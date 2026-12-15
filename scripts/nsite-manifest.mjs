@@ -5,7 +5,8 @@
 //
 // Packaging rules:
 //   - publish every build file except source maps and hidden path segments
-//     (.htaccess, .well-known/*), matching the app service worker's precache filter;
+//     (.htaccess, most .well-known/*), matching the app service worker's precache filter,
+//     while explicitly allowing .well-known/assetlinks.json for Android App Links;
 //   - map /404.html to the SPA shell so first-visit deep links work on NIP-5A gateways;
 //   - optionally retain the previous manifest's /_app/immutable/* paths so tabs still
 //     running the previous release can lazy-load their content-hashed chunks.
@@ -96,8 +97,10 @@ const outDir = path.resolve(args.out)
 if (!fs.existsSync(path.join(buildDir, "index.html"))) die(`missing ${buildDir}/index.html`)
 
 const sha256 = bytes => crypto.createHash("sha256").update(bytes).digest("hex")
+const ALLOWED_HIDDEN_PATHS = new Set([".well-known/assetlinks.json"])
 const isHiddenSegmentPath = rel => rel.split("/").some(segment => segment.startsWith("."))
-const isExcluded = rel => rel.endsWith(".map") || isHiddenSegmentPath(rel)
+const isExcluded = rel =>
+  rel.endsWith(".map") || (isHiddenSegmentPath(rel) && !ALLOWED_HIDDEN_PATHS.has(rel))
 
 const walk = dir => {
   const entries = fs.readdirSync(dir, {withFileTypes: true})

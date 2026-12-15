@@ -2,6 +2,7 @@
   import {page} from "$app/stores"
   import {pubkey} from "@welshman/app"
   import Ghost from "@assets/icons/ghost-smile.svg?dataurl"
+  import Smartphone from "@assets/icons/smartphone-2.svg?dataurl"
   import UserPlus from "@assets/icons/user-plus.svg?dataurl"
   import UsersGroup from "@assets/icons/users-group-rounded.svg?dataurl"
   import Icon from "@lib/components/Icon.svelte"
@@ -334,6 +335,28 @@
               {profileRelays} />
           {/if}
         {/if}
+
+        <section
+          class="card2 bg-alt flex flex-col gap-3 p-4 shadow-md sm:flex-row sm:items-center sm:justify-between sm:p-6"
+          data-testid="invite-get-app-card">
+          <div class="flex min-w-0 items-start gap-3">
+            <div class="center h-10 w-10 shrink-0 rounded-box bg-primary/15 text-primary">
+              <Icon icon={Smartphone} size={5} />
+            </div>
+            <div class="min-w-0">
+              <h2 class="text-base font-semibold sm:text-lg">Get the Budabit mobile app</h2>
+              <p class="mt-1 text-xs opacity-75 sm:text-sm">
+                Install Budabit on Android via Zapstore and sign in with the same Nostr key.
+              </p>
+            </div>
+          </div>
+          <Link
+            external
+            href="https://zapstore.dev/apps/club.budabit.mobile"
+            class="btn btn-outline btn-primary btn-sm shrink-0">
+            Get on Zapstore
+          </Link>
+        </section>
       {/if}
     </div>
   </PageContent>

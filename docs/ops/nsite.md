@@ -25,8 +25,10 @@ The label is the 50-character base36 community pubkey followed by the `d` tag.
   NIP-5A aggregate `x` tag, `server`, `title`, `description`, and `source` tags;
 - optionally one kind `5128` snapshot of the same paths (`--snapshot`).
 
-Source maps, `.htaccess`, and `.well-known/*` are excluded. This matches the
-service worker's precache filter, so its all-or-nothing install still succeeds.
+Source maps, `.htaccess`, and hidden paths are excluded except
+`.well-known/assetlinks.json` (Android App Links, uploaded as `.json` with
+`application/json`). The service worker's precache filter still skips all hidden
+paths, so its all-or-nothing install continues to succeed.
 `/404.html` is mapped to the SPA shell because NIP-5A gateways serve `/404.html`
 for unknown paths, which makes first-visit deep links work.
 
