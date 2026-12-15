@@ -289,7 +289,9 @@ export const openDockedCall = ({
     return
   }
 
-  if (current) closeDockedCall("host")
+  // Replacing a call: tell the previous owner, unless it is the same widget
+  // frame that is opening the new call right now.
+  if (current) closeDockedCall("host", owner?.id !== ownerId)
 
   owner = {id: ownerId, notifyClosed}
   runtimeContext = nextRuntimeContext

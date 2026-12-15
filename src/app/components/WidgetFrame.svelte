@@ -195,7 +195,6 @@
   }
 
   const openEmbeddedFrame = (request: WidgetEmbeddedFrameRequest) => {
-    ownedCallKey = getCallKey(request.url)
     openDockedCall({
       request,
       allow: frameAllow,
@@ -207,6 +206,7 @@
       ownerId: dockOwnerId,
       notifyClosed: notifyEmbeddedFrameClosed,
     })
+    ownedCallKey = getCallKey(request.url)
   }
 
   const closeEmbeddedFrame = () => {
