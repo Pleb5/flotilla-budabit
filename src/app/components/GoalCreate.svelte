@@ -152,6 +152,7 @@
       </Field>
       <Button
         data-tip="Add an image"
+        aria-label="Add an image"
         class="tooltip tooltip-left absolute bottom-1 right-2"
         onclick={selectFiles}>
         {#if $uploading}

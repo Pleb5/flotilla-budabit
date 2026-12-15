@@ -188,7 +188,7 @@
 <PageBar>
   {#snippet icon()}
     <div>
-      <a href={threadsPath || "#"} class="btn btn-neutral btn-sm">
+      <a href={threadsPath || "#"} class="btn btn-neutral btn-sm" aria-label="Back to threads">
         <Icon icon={AltArrowLeft} />
       </a>
     </div>

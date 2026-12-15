@@ -275,6 +275,7 @@
       params={{trigger: "manual", interactive: true}}>
       <Button
         data-tip="Attach file"
+        aria-label="Attach file"
         class="center tooltip tooltip-right h-10 w-10 min-w-10 rounded-box bg-base-300 transition-colors hover:bg-base-200"
         disabled={disabled || $uploading}
         onclick={showAttachmentPopover}>

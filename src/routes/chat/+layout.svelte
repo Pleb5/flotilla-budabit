@@ -39,7 +39,11 @@
       <span class="shrink-0 whitespace-nowrap text-xs font-bold uppercase tracking-wide">
         Recent Conversations
       </span>
-      <Button class="btn btn-square btn-primary h-7 min-h-7 w-7 shrink-0 p-0" onclick={openMenu}>
+      <Button
+        class="btn btn-square btn-primary h-7 min-h-7 w-7 shrink-0 p-0"
+        aria-label="Chat options"
+        title="Chat options"
+        onclick={openMenu}>
         <Icon icon={MenuDots} size={3} />
       </Button>
     </div>

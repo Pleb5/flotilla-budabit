@@ -117,7 +117,11 @@
       relays={relayHints} />
     {#if $profile}
       <div class="relative">
-        <Button class="btn btn-circle btn-ghost btn-sm" onclick={() => toggleMenu(pubkey)}>
+        <Button
+          class="btn btn-circle btn-ghost btn-sm"
+          aria-label="Profile options"
+          title="Profile options"
+          onclick={() => toggleMenu(pubkey)}>
           <Icon icon={MenuDots} />
         </Button>
         {#if showMenu}

@@ -93,6 +93,7 @@
           <Button
             class="tooltip flex items-center"
             data-tip="Stop using this relay"
+            aria-label="Stop using this relay"
             onclick={() => removeMessagingRelay(url)}>
             <Icon icon={CloseCircle} />
           </Button>
@@ -127,6 +128,7 @@
           <Button
             class="tooltip flex items-center"
             data-tip="Stop using this relay"
+            aria-label="Stop using this relay"
             onclick={() => removeWriteRelay(url)}>
             <Icon icon={CloseCircle} />
           </Button>
@@ -159,6 +161,7 @@
           <Button
             class="tooltip flex items-center"
             data-tip="Stop using this relay"
+            aria-label="Stop using this relay"
             onclick={() => removeReadRelay(url)}>
             <Icon icon={CloseCircle} />
           </Button>

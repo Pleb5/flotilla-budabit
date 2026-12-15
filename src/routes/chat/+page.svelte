@@ -61,7 +61,11 @@
           </button>
         {/if}
       </label>
-      <Button class="btn btn-primary btn-square btn-sm shrink-0" onclick={openMenu}>
+      <Button
+        class="btn btn-primary btn-square btn-sm shrink-0"
+        aria-label="Chat options"
+        title="Chat options"
+        onclick={openMenu}>
         <Icon icon={MenuDots} size={4} />
       </Button>
     </div>

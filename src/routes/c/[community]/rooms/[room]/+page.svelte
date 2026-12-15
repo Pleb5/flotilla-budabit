@@ -1375,7 +1375,11 @@
 
 {#if showScrollButton && !roomCensorReason}
   <div in:fade class="chat__scroll-down">
-    <Button class="btn btn-circle btn-neutral" onclick={scrollToBottom}>
+    <Button
+      class="btn btn-circle btn-neutral"
+      aria-label="Scroll to newest messages"
+      title="Newest messages"
+      onclick={scrollToBottom}>
       <Icon icon={AltArrowDown} />
     </Button>
   </div>

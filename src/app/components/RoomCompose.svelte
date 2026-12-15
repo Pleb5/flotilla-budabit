@@ -412,6 +412,7 @@
         params={{trigger: "manual", interactive: true}}>
         <Button
           data-tip="Attach file"
+          aria-label="Attach file"
           class="center join-item tooltip tooltip-right h-10 w-10 min-w-10 rounded-full border border-solid border-base-200 bg-base-300"
           disabled={disabled || submitting || submitInFlight || $uploading}
           onclick={showAttachmentPopover}>
@@ -430,6 +431,7 @@
           params={{trigger: "manual", interactive: true}}>
           <Button
             data-tip="More options"
+            aria-label="More options"
             class="center join-item tooltip tooltip-right h-10 w-10 min-w-10 rounded-full border border-solid border-base-200 bg-base-300"
             disabled={disabled || submitting || submitInFlight || $uploading}
             onclick={showPopover}>

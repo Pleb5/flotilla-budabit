@@ -229,7 +229,7 @@
 <PageBar>
   {#snippet icon()}
     <div>
-      <a href={goalsPath || "#"} class="btn btn-neutral btn-sm">
+      <a href={goalsPath || "#"} class="btn btn-neutral btn-sm" aria-label="Back to goals">
         <Icon icon={AltArrowLeft} />
       </a>
     </div>
