@@ -15,12 +15,11 @@
   import {notifyCorsProxyIssue} from "@app/util/git-cors-proxy"
   import {makeEventShareEntityForEvent} from "@app/util/event-share"
   import {createSearch, profilesByPubkey, pubkey} from "@welshman/app"
-  import {getContext, hasContext, setContext} from "svelte"
+  import {getContext, hasContext} from "svelte"
   import {REPO_CLONE_URLS_KEY, REPO_KEY} from "@app/core/git-state"
   import {readable, type Readable} from "svelte/store"
   import type {Repo} from "@nostr-git/ui"
   import {page} from "$app/stores"
-  import RepoCollectModal from "@app/components/RepoCollectModal.svelte"
   import CreateSnippetModal from "@app/components/CreateSnippetModal.svelte"
   import {clearModals, pushModal} from "@app/util/modal"
   import {activeExactCommunityPointer, activeUserCommunityRefs} from "@app/core/community-state"
@@ -32,11 +31,6 @@
     publishPermalinkToDestinations,
     type PublicationDestinationSelection,
   } from "@app/util/permalink-publishing"
-  import {
-    CREATE_CODE_SNIPPET_CONTEXT_KEY,
-    publishCodeSnippetToDestinations,
-    type CodeSnippetDraft,
-  } from "@app/util/code-snippets"
   import {isCurrentCodeRead, shouldRestartCodeSnapshot} from "./code-read-state"
 
   const repoClass = getContext<Repo>(REPO_KEY)
@@ -282,27 +276,9 @@
       })),
   )
 
-  const snippetCommunityOptions = $derived.by((): RepoCommunityOption[] =>
-    $activeUserCommunityRefs
-      .filter(ref =>
-        communityWritableSectionsSupportTarget({
-          definition: ref.definition,
-          writableSections: ref.writableSections,
-          target: COMMUNITY_WRITE_TARGETS.snippet,
-        }),
-      )
-      .map(ref => ({
-        ownerPubkey: ref.definition.ownerPubkey,
-        address: ref.community.address,
-        communityId: ref.community.communityId,
-        label: getCommunityOptionLabel(ref.definition.ownerPubkey),
-        relays: ref.definition.relays,
-      })),
-  )
-
-  const defaultSnippetCommunityAddress = $derived.by(() => {
+  const defaultPermalinkCommunityAddress = $derived.by(() => {
     const activeAddress = $activeExactCommunityPointer?.address || ""
-    return snippetCommunityOptions.some(option => option.address === activeAddress)
+    return permalinkCommunityOptions.some(option => option.address === activeAddress)
       ? activeAddress
       : ""
   })
@@ -649,83 +625,33 @@
 
   const publish = async (permalink: PermalinkEvent) => {
     if (!$pubkey) {
-      pushToast({message: "Sign in to publish permalinks", theme: "warning"})
-      return false
-    }
-
-    return new Promise<boolean>(resolve => {
-      pushModal(RepoCollectModal, {
-        title: "Publish permalink",
-        description: "Choose where this permalink should be saved or curated.",
-        personalLabel: "Personal snippets",
-        submitLabel: "Publish",
-        submittingLabel: "Publishing...",
-        communityOptions: permalinkCommunityOptions,
-        onCancel: () => {
-          clearModals()
-          resolve(false)
-        },
-        onCollect: async (selection: PublicationDestinationSelection) => {
-          try {
-            const published = publishPermalinkToDestinations({
-              permalink,
-              relays: repoClass.relays,
-              communityOptions: permalinkCommunityOptions,
-              selection,
-            })
-            clearModals()
-
-            if (!published) {
-              pushToast({message: "No permalink was published", theme: "warning"})
-              resolve(false)
-              return
-            }
-
-            const nevent = makeEventShareEntityForEvent(published.event, {
-              relays: published.relays,
-            })
-            await navigator.clipboard.writeText(nevent)
-            pushToast({message: NOSTR_EVENT_LINK_COPIED})
-            resolve(true)
-          } catch (error) {
-            clearModals()
-            console.error("Failed to publish permalink", error)
-            pushToast({message: "Failed to publish permalink", theme: "error"})
-            resolve(false)
-          }
-        },
-      })
-    })
-  }
-  const createCodeSnippet = async (draft: CodeSnippetDraft) => {
-    if (!$pubkey) {
       pushToast({message: "Sign in to publish snippets", theme: "warning"})
       return false
     }
 
     return new Promise<boolean>(resolve => {
       pushModal(CreateSnippetModal, {
-        draft,
-        communityOptions: snippetCommunityOptions,
+        permalink,
+        communityOptions: permalinkCommunityOptions,
         defaultPersonal: true,
-        defaultCommunityAddress: defaultSnippetCommunityAddress,
+        defaultCommunityAddress: defaultPermalinkCommunityAddress,
         onCancel: () => {
           clearModals()
           resolve(false)
         },
         onSubmit: async ({
-          draft: finalDraft,
+          permalink: finalPermalink,
           selection,
         }: {
-          draft: CodeSnippetDraft
+          permalink: PermalinkEvent
           selection: PublicationDestinationSelection
         }) => {
           try {
-            const published = publishCodeSnippetToDestinations({
-              draft: finalDraft,
+            const published = publishPermalinkToDestinations({
+              permalink: finalPermalink,
               relays: repoClass.relays,
-              repoAddress: repoClass.address || finalDraft.repoAddress,
-              communityOptions: snippetCommunityOptions,
+              repoAddress: repoClass.address || "",
+              communityOptions: permalinkCommunityOptions,
               selection,
             })
             clearModals()
@@ -742,7 +668,7 @@
             if (navigator.clipboard) {
               await navigator.clipboard.writeText(nevent).catch(() => undefined)
             }
-            pushToast({message: "Snippet published and link copied."})
+            pushToast({message: NOSTR_EVENT_LINK_COPIED})
             resolve(true)
           } catch (error) {
             clearModals()
@@ -757,8 +683,6 @@
       })
     })
   }
-
-  setContext(CREATE_CODE_SNIPPET_CONTEXT_KEY, createCodeSnippet)
 </script>
 
 <svelte:head>

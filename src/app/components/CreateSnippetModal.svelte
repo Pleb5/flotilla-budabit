@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type {PermalinkEvent} from "@nostr-git/core/types"
   import {
     getHighlightLanguageForPath,
     highlightCodeLines,
@@ -6,50 +7,51 @@
     type RepoCommunityOption,
   } from "@nostr-git/ui"
   import Button from "@lib/components/Button.svelte"
-  import type {CodeSnippetDraft} from "@app/util/code-snippets"
+  import {parseCodeSnippetMeta} from "@app/util/code-snippets"
   import type {PublicationDestinationSelection} from "@app/util/permalink-publishing"
 
   const {
-    draft,
+    permalink,
     communityOptions = [],
     defaultPersonal = true,
     defaultCommunityAddress = "",
     onSubmit,
     onCancel,
   }: {
-    draft: CodeSnippetDraft
+    permalink: PermalinkEvent
     communityOptions?: RepoCommunityOption[]
     defaultPersonal?: boolean
     defaultCommunityAddress?: string
     onSubmit: (payload: {
-      draft: CodeSnippetDraft
+      permalink: PermalinkEvent
       selection: PublicationDestinationSelection
     }) => Promise<void> | void
     onCancel?: () => void
   } = $props()
 
+  const initialMeta = parseCodeSnippetMeta(permalink)
   const initialCommunities = defaultCommunityAddress
     ? communityOptions
         .filter(option => option.address === defaultCommunityAddress)
         .map(option => option.address!)
     : []
 
-  let name = $state(draft.name || draft.path.split("/").pop() || "")
-  let description = $state(draft.description || "")
+  let description = $state(initialMeta.description || "")
   let personal = $state(defaultPersonal)
   let selectedCommunities = $state<string[]>(initialCommunities)
   let submitting = $state(false)
 
+  const meta = $derived(parseCodeSnippetMeta(permalink))
   const language = $derived(
-    getHighlightLanguageForPath(draft.path || name || "", draft.language || undefined),
+    getHighlightLanguageForPath(meta.filePath || "", meta.language || undefined),
   )
   const previewLines = $derived.by(() => {
-    const rawLines = (draft.content || "").split("\n")
+    const rawLines = (permalink.content || "").split("\n")
     const maxPreviewLines = 40
     const truncated = rawLines.length > maxPreviewLines
     const visible = truncated ? rawLines.slice(0, maxPreviewLines) : rawLines
     const highlighted = highlightCodeLines(visible, language)
-    const startNum = draft.startLine ?? 1
+    const startNum = meta.startLine ?? 1
     return {
       truncated,
       totalLines: rawLines.length,
@@ -61,16 +63,16 @@
   })
 
   const lineRangeLabel = $derived.by(() => {
-    if (!draft.startLine) return ""
-    if (draft.endLine && draft.endLine !== draft.startLine) {
-      return `L${draft.startLine}-L${draft.endLine}`
+    if (!meta.startLine) return ""
+    if (meta.endLine && meta.endLine !== meta.startLine) {
+      return `L${meta.startLine}-L${meta.endLine}`
     }
-    return `L${draft.startLine}`
+    return `L${meta.startLine}`
   })
 
-  const commitShort = $derived(draft.commit ? draft.commit.slice(0, 8) : "")
+  const commitShort = $derived(meta.commit ? meta.commit.slice(0, 8) : "")
   const hasDestinations = $derived(personal || selectedCommunities.length > 0)
-  const canSubmit = $derived(Boolean(draft.content) && hasDestinations && !submitting)
+  const canSubmit = $derived(Boolean(permalink.content) && hasDestinations && !submitting)
 
   const toggleCommunity = (address: string, checked: boolean) => {
     selectedCommunities = checked
@@ -82,12 +84,15 @@
     if (!canSubmit) return
     submitting = true
     try {
+      const trimmedDescription = description.trim()
+      const tags = [
+        ...(permalink.tags || []).filter(tag => tag[0] !== "description"),
+        ...(trimmedDescription ? [["description", trimmedDescription]] : []),
+      ]
       await onSubmit({
-        draft: {
-          ...draft,
-          name: name.trim() || draft.name || draft.path.split("/").pop() || "snippet",
-          description: description.trim() || undefined,
-          language: language && language !== "plaintext" ? language : draft.language,
+        permalink: {
+          ...permalink,
+          tags,
         },
         selection: {
           personal,
@@ -104,11 +109,11 @@
   <div>
     <h2 class="text-lg font-semibold">Create code snippet</h2>
     <p class="mt-1 text-sm text-muted-foreground">
-      Publish a NIP-C0 (kind 1337) code snippet from your selected lines.
+      Publish a BudaBit (kind 1623) code snippet from your selected lines.
     </p>
     <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-      {#if draft.path}
-        <span class="max-w-full truncate font-mono">{draft.path}</span>
+      {#if meta.filePath}
+        <span class="max-w-full truncate font-mono">{meta.filePath}</span>
       {/if}
       {#if lineRangeLabel}
         <span class="rounded bg-muted px-1.5 py-0.5 font-mono">{lineRangeLabel}</span>
@@ -119,13 +124,11 @@
       {#if language && language !== "plaintext"}
         <span class="rounded bg-muted px-1.5 py-0.5 font-mono">{language}</span>
       {/if}
-      {#if draft.extension}
-        <span class="rounded bg-muted px-1.5 py-0.5 font-mono">.{draft.extension}</span>
-      {/if}
     </div>
   </div>
 
-  <div class="snippet-preview-box max-h-64 overflow-x-auto overflow-y-auto rounded-md border border-border bg-background">
+  <div
+    class="snippet-preview-box max-h-64 overflow-x-auto overflow-y-auto rounded-md border border-border bg-background">
     <div class="snippet-preview-lines">
       {#each previewLines.items as line (line.num)}
         <div class="snippet-preview-line">
@@ -143,16 +146,6 @@
   </div>
 
   <div class="grid gap-3">
-    <label class="flex flex-col gap-1 text-sm">
-      <span class="font-medium">Name</span>
-      <input
-        type="text"
-        class="input input-bordered input-sm w-full"
-        placeholder="Snippet filename or title"
-        bind:value={name}
-        disabled={submitting} />
-    </label>
-
     <label class="flex flex-col gap-1 text-sm">
       <span class="font-medium">Description</span>
       <textarea
@@ -178,7 +171,8 @@
           checked={selectedCommunities.includes(option.address || "")}
           disabled={!option.address || submitting}
           onchange={event => toggleCommunity(option.address || "", event.currentTarget.checked)} />
-        <span class="min-w-0 flex-1 truncate">{option.label || option.name || option.communityId}</span>
+        <span class="min-w-0 flex-1 truncate"
+          >{option.label || option.name || option.communityId}</span>
       </label>
     {/each}
   </div>

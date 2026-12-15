@@ -12,7 +12,7 @@
     Code2,
     X,
   } from "@lucide/svelte";
-  import { getContext, hasContext, tick } from "svelte";
+  import { tick } from "svelte";
   import { useRegistry } from "../../useRegistry.js";
   const { Button, Spinner } = useRegistry();
   import { toast } from "../../stores/toast.js";
@@ -44,13 +44,9 @@
   import {
     buildSelectionHash,
     clearSelectionHashWithoutScroll,
-    CREATE_CODE_SNIPPET_CONTEXT_KEY,
-    GIT_CODE_SNIPPET,
     replaceSelectionHashWithoutScroll,
     selectedLineField,
     setSelectedLineEffect,
-    type CodeSnippetDraft,
-    type CreateCodeSnippetHandler,
   } from "./file-view-selection";
 
   type FileContentPayload = {
@@ -65,7 +61,6 @@
     setDirectory,
     repo,
     publish,
-    onCreateSnippet,
     editable,
     autoOpenPath,
     displayMode = "inline",
@@ -81,7 +76,6 @@
     setDirectory: (path: string) => void;
     repo?: Repo;
     publish?: (permalink: PermalinkEvent) => Promise<void | boolean>;
-    onCreateSnippet?: CreateCodeSnippetHandler;
     editable?: boolean;
     autoOpenPath?: string;
     displayMode?: "inline" | "list" | "viewer";
@@ -92,11 +86,6 @@
     linkBasePath?: string;
     lineWrapping?: boolean;
   } = $props();
-
-  const contextCreateSnippet = hasContext(CREATE_CODE_SNIPPET_CONTEXT_KEY)
-    ? getContext<CreateCodeSnippetHandler>(CREATE_CODE_SNIPPET_CONTEXT_KEY)
-    : undefined;
-  const effectiveCreateSnippet = $derived(onCreateSnippet ?? contextCreateSnippet);
 
   const effectiveEditable = $derived.by(() =>
     typeof editable === "boolean" ? editable : (repo?.editable ?? false)
@@ -1697,13 +1686,6 @@
     return lines.slice(start - 1, end).join("\n");
   }
 
-  function extractExtension(filename: string): string {
-    const base = filename.split("/").pop() || filename;
-    const dotIndex = base.lastIndexOf(".");
-    if (dotIndex <= 0 || dotIndex === base.length - 1) return "";
-    return base.slice(dotIndex + 1).toLowerCase();
-  }
-
   function resolveCurrentCommitAndBranch(): { commit: string; branch: string } {
     let commit = "";
     let branch = "";
@@ -1748,7 +1730,9 @@
         if (end !== start) tags.push(["lines", String(start), String(end)]);
         else tags.push(["lines", String(start)]);
       }
-      if (fileTypeInfo?.language) tags.push(["l", String(fileTypeInfo.language)]);
+      if (fileTypeInfo?.language) {
+        tags.push(["l", String(fileTypeInfo.language).trim().toLowerCase()]);
+      }
       const evt: PermalinkEvent = {
         kind: GIT_PERMALINK,
         content: getSelectedContent(content || ""),
@@ -1765,92 +1749,33 @@
     }
   }
 
-  function buildCodeSnippetDraft(): CodeSnippetDraft | null {
-    if (!path) return null;
-    const selectedCode = getSelectedContent(content || "");
-    if (!selectedCode) return null;
-    const { commit, branch } = resolveCurrentCommitAndBranch();
-    const repoUrl = (repo?.web && repo.web[0]) || (repo?.clone && repo.clone[0]) || "";
-    const start = selectedStart
-      ? selectedEnd
-        ? Math.min(selectedStart, selectedEnd)
-        : selectedStart
-      : undefined;
-    const end = selectedStart
-      ? selectedEnd
-        ? Math.max(selectedStart, selectedEnd)
-        : selectedStart
-      : undefined;
-    const fileName = name || path.split("/").pop() || path;
-    return {
-      content: selectedCode,
-      path,
-      name: fileName,
-      extension: extractExtension(fileName) || undefined,
-      language: fileTypeInfo?.language || undefined,
-      startLine: start,
-      endLine: end,
-      commit: commit || undefined,
-      branch: branch || undefined,
-      repoAddress: repo?.address || undefined,
-      repoUrl: repoUrl || undefined,
-      repoRelays: repo?.relays ? [...repo.relays] : undefined,
-    };
-  }
-
   async function createSnippet(event?: MouseEvent) {
     event?.stopPropagation();
     refreshSelectionFromEditor();
     showGutterMenu = false;
 
-    const draft = buildCodeSnippetDraft();
-    if (!draft) {
+    const evt = buildPermalinkEvent();
+    if (!evt || !evt.content) {
+      const missing = !repo ? "repo context" : !path ? "file path" : "file content";
       toast.push({
         title: "Cannot create snippet",
-        description: "Select lines or load file content first.",
+        description: `Missing ${missing}.`,
         variant: "destructive",
       });
       return;
     }
 
     try {
-      if (effectiveCreateSnippet) {
-        await effectiveCreateSnippet(draft);
+      if (publish) {
+        const published = await publish(evt);
+        if (published === false) return;
+        toast.push({
+          title: "Snippet published",
+          description: "Snippet published successfully",
+        });
       } else {
-        const fallbackTags: string[][] = [];
-        if (draft.language) fallbackTags.push(["l", draft.language]);
-        if (draft.name) fallbackTags.push(["name", draft.name]);
-        if (draft.extension) fallbackTags.push(["extension", draft.extension]);
-        if (draft.repoAddress) {
-          fallbackTags.push([
-            "a",
-            draft.repoAddress,
-            ...(draft.repoRelays?.[0] ? [draft.repoRelays[0]] : []),
-          ]);
-        }
-        if (draft.repoUrl || draft.repoAddress) {
-          fallbackTags.push(["repo", draft.repoUrl || draft.repoAddress || ""]);
-        }
-        if (draft.commit) fallbackTags.push(["commit", draft.commit]);
-        if (draft.branch && draft.commit) {
-          fallbackTags.push([`refs/heads/${draft.branch}`, draft.commit]);
-        }
-        fallbackTags.push(["file", draft.path]);
-        if (draft.startLine) {
-          fallbackTags.push(
-            draft.endLine && draft.endLine !== draft.startLine
-              ? ["lines", String(draft.startLine), String(draft.endLine)]
-              : ["lines", String(draft.startLine)]
-          );
-        }
-        const evt = {
-          kind: GIT_CODE_SNIPPET,
-          content: draft.content,
-          tags: fallbackTags,
-          created_at: Math.floor(Date.now() / 1000),
-        };
         await navigator.clipboard.writeText(JSON.stringify(evt));
-        toast.push({ title: "Snippet copied", description: "NIP-C0 JSON copied to clipboard" });
+        toast.push({ title: "Snippet copied", description: "Kind 1623 JSON copied to clipboard" });
       }
     } catch (e: any) {
       console.error("Failed to create snippet", e);
