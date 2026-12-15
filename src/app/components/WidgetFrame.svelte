@@ -38,6 +38,7 @@
   } from "@app/extensions/url-policy"
   import {theme} from "@app/util/theme"
   import {
+    attachDockedCallOwner,
     closeDockedCall,
     closeDockedCallFromOwner,
     detachDockedCallOwner,
@@ -201,8 +202,11 @@
     postBridgeEvent("ui:embeddedFrameClosed", {reason, ...detail})
   }
 
+  const requestFreshTicket = (room: string, info: {startedAt?: number; reason: string}) =>
+    postBridgeEvent("ui:embeddedFrameReady", {room, ...info})
+
   const openEmbeddedFrame = (request: WidgetEmbeddedFrameRequest) => {
-    openDockedCall({
+    const result = openDockedCall({
       request,
       allow: frameAllow,
       communityAddress: getCommunityContext()?.definitionAddress || "",
@@ -212,9 +216,10 @@
       runtimeContext: getCommunityRuntimeContext(),
       ownerId: dockOwnerId,
       notifyClosed: notifyEmbeddedFrameClosed,
-      requestFreshTicket: (room, info) => postBridgeEvent("ui:embeddedFrameReady", {room, ...info}),
+      requestFreshTicket,
     })
     ownedCallKey = getCallKey(request.url)
+    return result
   }
 
   const closeEmbeddedFrame = (request?: WidgetEmbeddedFrameCloseRequest) => {
@@ -222,7 +227,7 @@
     // after the bridge confirms the viewer moderates the community.
     if (request?.endCall) {
       const ext = bridgeExtension
-      void endDockedCallOnServer({
+      const outcome = endDockedCallOnServer({
         communityAddress: getCommunityContext()?.definitionAddress || "",
         widgetLineId,
         ownerId: dockOwnerId,
@@ -231,6 +236,9 @@
         verifyModerator: () =>
           ext ? canExtensionViewerModerateCommunity(ext) : Promise.resolve(false),
       })
+      // Current widgets wait for the SFU outcome and never ask to close here:
+      // the dock closes only on confirmation, and a refusal keeps the call.
+      if (request.awaitConfirmation) return outcome
     }
     ownedCallKey = ""
     closeDockedCallFromOwner(dockOwnerId)
@@ -605,7 +613,21 @@
       syncBridgeOrigin(originOverride, iframeRef?.contentWindow)
     }
 
-    const payload = makeInitPayload()
+    const payload: ReturnType<typeof makeInitPayload> & {embeddedFrame?: unknown} =
+      makeInitPayload()
+    // A remounted widget of the line that owns the docked call re-attaches and
+    // restores its joined state (and renewal ownership) from this summary.
+    const docked = attachDockedCallOwner({
+      communityAddress: getCommunityContext()?.definitionAddress || "",
+      widgetLineId,
+      ownerId: dockOwnerId,
+      notifyClosed: notifyEmbeddedFrameClosed,
+      requestFreshTicket,
+    })
+    if (docked) {
+      ownedCallKey = docked.key
+      payload.embeddedFrame = docked.summary
+    }
     bridge?.updateCommunityContext(payload.communityContext, getCommunityRuntimeContext())
     const initPosted = postBridgeEvent("widget:init", payload)
     if (initPosted && !initSent) postBridgeEvent("widget:mounted", {timestamp: Date.now()})

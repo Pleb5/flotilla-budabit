@@ -3020,20 +3020,53 @@ registerBridgeHandler("ui:openEmbeddedFrame", (payload, ext) => {
   if (authOnly && !authTicket) {
     throw Object.assign(new Error("authOnly requires an authTicket"), {code: "INVALID_PAYLOAD"})
   }
-  ext.onOpenEmbeddedFrame({url, title, authTicket, ...(authOnly ? {authOnly} : {})})
-  return {status: "ok"}
+  const room = typeof payload?.room === "string" ? normalizeCallRoomId(payload.room) : ""
+  const urlRoom = normalizeCallRoomId(new URL(url).searchParams.get("room") || "")
+  if (room && urlRoom && room !== urlRoom) {
+    throw Object.assign(new Error("Embedded frame room does not match its URL"), {
+      code: "INVALID_PAYLOAD",
+    })
+  }
+  const startedAt = getConfigStartedAt(payload)
+  let callConfig: Record<string, unknown> | undefined
+  if (payload?.callConfig && typeof payload.callConfig === "object") {
+    const serialized = JSON.stringify(payload.callConfig)
+    if (serialized.length <= 8_192) callConfig = JSON.parse(serialized)
+  }
+  const result = ext.onOpenEmbeddedFrame({
+    url,
+    title,
+    authTicket,
+    ...(authOnly ? {authOnly} : {}),
+    ...(room ? {room} : {}),
+    ...(startedAt ? {startedAt} : {}),
+    ...(callConfig ? {callConfig} : {}),
+    ...(payload?.renewListing === true ? {renewListing: true} : {}),
+  })
+  return {status: "ok", ...(result?.hostManagesRenewal ? {hostManagesRenewal: true} : {})}
 })
 
-registerBridgeHandler("ui:closeEmbeddedFrame", (payload, ext) => {
+registerBridgeHandler("ui:closeEmbeddedFrame", async (payload, ext) => {
   const endCall = payload?.endCall === true
   const room = typeof payload?.room === "string" ? normalizeCallRoomId(payload.room) : ""
   const startedAt = Number.isSafeInteger(payload?.startedAt) ? Number(payload.startedAt) : undefined
-  ext.onCloseEmbeddedFrame?.(
+  const awaitConfirmation = endCall && payload?.awaitConfirmation === true
+  const result = await ext.onCloseEmbeddedFrame?.(
     endCall
-      ? {endCall: true, ...(room ? {room} : {}), ...(startedAt !== undefined ? {startedAt} : {})}
+      ? {
+          endCall: true,
+          ...(room ? {room} : {}),
+          ...(startedAt !== undefined ? {startedAt} : {}),
+          ...(awaitConfirmation ? {awaitConfirmation} : {}),
+        }
       : undefined,
   )
-  return {status: "ok"}
+  if (!awaitConfirmation || !result) return {status: "ok"}
+
+  // The SFU's End outcome: confirmed, or refused/timed out (the call keeps running).
+  return result.confirmed
+    ? {status: "ok", ...result}
+    : {status: "ok", confirmed: false, error: result.error, code: result.reason}
 })
 
 // Storage handlers are scoped by encoded extension/widget line ID and optional repo address.

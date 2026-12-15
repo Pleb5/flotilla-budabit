@@ -176,10 +176,19 @@ const normalizeHivetalkBase = (value: string) => {
   }
 }
 
+/** First NIP-40 `["expiration", "<digits>"]` tag as a safe positive integer. */
+const getNip40Expiration = (tags: string[][]) => {
+  const value = tags.find(tag => tag[0] === "expiration")?.[1]
+  if (typeof value !== "string" || !/^\d+$/.test(value)) return undefined
+  const parsed = Number(value)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
 export const parseLiveCallNotificationConfig = (
   content: string,
   now = Math.floor(Date.now() / 1000),
   eventCreatedAt?: number,
+  eventTags: string[][] = [],
 ): LiveCallNotificationPayload | null => {
   let raw: Record<string, unknown>
   try {
@@ -211,18 +220,36 @@ export const parseLiveCallNotificationConfig = (
     return null
   }
 
-  const expiresAt = (raw.expiresAt as number | undefined) ?? startedAt + CALL_LIFETIME_SECONDS
-  // Expiry bounds discovery only and there is no hard call length: a renewed
-  // listing keeps its startedAt and moves expiresAt. Like the call widget, bound
-  // the TTL from the event's own publication time (plus the same clock skew).
-  const publishedAt =
-    typeof eventCreatedAt === "number" && Number.isSafeInteger(eventCreatedAt) && eventCreatedAt > 0
-      ? eventCreatedAt
-      : now
-  const maxExpiresAt = publishedAt + CALL_LIFETIME_SECONDS + MAX_CLOCK_SKEW_SECONDS
-  if (expiresAt <= startedAt || expiresAt > maxExpiresAt || expiresAt <= now) {
+  // Listing expiry formula shared with the call widget (W1 README "Listing
+  // Expiry Formula") and Android. Expiry bounds discovery only; there is no hard
+  // call length: renewals keep startedAt and move expiresAt.
+  let eventTime = startedAt
+  if (eventCreatedAt !== undefined) {
+    if (
+      !Number.isSafeInteger(eventCreatedAt) ||
+      eventCreatedAt <= 0 ||
+      eventCreatedAt > now + MAX_CLOCK_SKEW_SECONDS
+    ) {
+      return null
+    }
+    eventTime = eventCreatedAt
+  }
+  if (startedAt > eventTime + MAX_CLOCK_SKEW_SECONDS) return null
+
+  const payloadExpiresAt = raw.expiresAt as number | undefined
+  const tagExpiration = getNip40Expiration(eventTags)
+  const expiresAt =
+    payloadExpiresAt !== undefined && tagExpiration !== undefined
+      ? Math.min(payloadExpiresAt, tagExpiration)
+      : (payloadExpiresAt ?? tagExpiration ?? startedAt + CALL_LIFETIME_SECONDS)
+  if (
+    expiresAt <= startedAt ||
+    expiresAt > eventTime + CALL_LIFETIME_SECONDS + MAX_CLOCK_SKEW_SECONDS
+  ) {
     return null
   }
+  // Expired: discovery hidden (never affects joined media).
+  if (expiresAt <= now) return null
 
   const roomPassword =
     typeof raw.roomPassword === "string" && raw.roomPassword.trim()
@@ -350,7 +377,12 @@ export const buildCommunityLiveCallNotificationRows = ({
 
     if (!latest) continue
     // An ended record (or an expired listing) is the latest state: no live row.
-    const call = parseLiveCallNotificationConfig(latest.content, now, latest.created_at)
+    const call = parseLiveCallNotificationConfig(
+      latest.content,
+      now,
+      latest.created_at,
+      latest.tags,
+    )
     if (!call) continue
     // Another moderator's End for this exact session wins over a later renewal.
     if (authorizedEvents.some(event => isMatchingCallEnd(event, call))) continue

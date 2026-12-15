@@ -3,6 +3,7 @@ import type {
   CommunityWidgetRuntimeContext,
   LoadedWidgetExtension,
   SmartWidgetEvent,
+  WidgetEmbeddedFrameOpenResult,
   WidgetEmbeddedFrameRequest,
 } from "@app/extensions/types"
 import {getBridgeHandler} from "@app/extensions/host-capabilities"
@@ -21,6 +22,16 @@ import {canExtensionViewerModerateCommunity} from "@app/extensions/bridge"
 
 export const CALL_CONFIG_NAMESPACE = "budabit-community-call"
 export const CALL_CONFIG_KEY = "active-call"
+
+/**
+ * Release switch for listing renewal writes (build-time, OFF by default), the
+ * host counterpart of the call widget's VITE_ENABLE_CALL_RENEWAL. Readers accept
+ * renewed listings either way; enable it (together with the widget's switch)
+ * only after reader turnover: VITE_ENABLE_CALL_RENEWAL=true pnpm build.
+ */
+export const CALL_RENEWAL_ENABLED = /^(true|1)$/i.test(
+  String(import.meta.env?.VITE_ENABLE_CALL_RENEWAL || "").trim(),
+)
 
 export type DockedCallCloseReason = "user" | "host" | "ended_by_moderator"
 
@@ -65,6 +76,10 @@ export type DockedCall = {
   endState?: "pending" | "unconfirmed"
   /** User-facing reason for an unconfirmed End. */
   endError?: string
+  /** The host renews this call's listing (widget asked, release switch on). */
+  hostManagesRenewal: boolean
+  /** The widget's validated live listing for this call. */
+  callConfig?: Record<string, unknown>
 }
 
 type DockedCallOwner = {
@@ -301,7 +316,13 @@ export const closeDockedCall = (
   clearEndRequest()
   cancelListingRenewal()
   dockedCall.set(undefined)
-  if (notifyOwner) currentOwner?.notifyClosed(reason, detail)
+  if (notifyOwner) {
+    currentOwner?.notifyClosed(reason, {
+      room: call.room,
+      ...(call.startedAt ? {startedAt: call.startedAt} : {}),
+      ...detail,
+    })
+  }
 }
 
 export const openDockedCall = ({
@@ -315,7 +336,7 @@ export const openDockedCall = ({
   ownerId,
   notifyClosed,
   requestFreshTicket,
-}: OpenDockedCallOptions) => {
+}: OpenDockedCallOptions): WidgetEmbeddedFrameOpenResult => {
   const parsed = new URL(request.url)
   const key = getCallKey(request.url)
   const current = get(dockedCall)
@@ -324,15 +345,24 @@ export const openDockedCall = ({
     current.key === key &&
     current.communityAddress === communityAddress &&
     current.widgetLineId === widgetLineId
+  const sessionMismatch = Boolean(
+    sameCall && request.startedAt && current.startedAt && request.startedAt !== current.startedAt,
+  )
+  const hostManagesRenewal = CALL_RENEWAL_ENABLED && request.renewListing === true
 
   if (request.authOnly) {
-    // Fresh ticket for the running frame: only from its current owner, never opens.
-    if (!sameCall || owner?.id !== ownerId || !request.authTicket) {
+    // Fresh ticket for the running frame: only from its current owner and for the
+    // exact docked (room, startedAt); never opens.
+    if (!sameCall || sessionMismatch || owner?.id !== ownerId || !request.authTicket) {
       throw rejectCallControl("No matching docked call for this widget")
     }
     pendingTicket = {value: request.authTicket, postedOnLoad: false}
     if (frameReady && postTicket(request.authTicket)) pendingTicket = undefined
-    return
+    return {hostManagesRenewal: current.hostManagesRenewal}
+  }
+
+  if (sessionMismatch) {
+    throw rejectCallControl("A different session of this room is already open.")
   }
 
   // Control is bound to the widget line that opened the call: another widget can
@@ -346,14 +376,22 @@ export const openDockedCall = ({
     // Keep the existing iframe instead of joining a second time.
     owner = {id: ownerId, notifyClosed, requestFreshTicket}
     if (nextRuntimeContext) runtimeContext = nextRuntimeContext
-    dockedCall.set({...current, title: request.title || current.title, expanded: true})
+    dockedCall.set({
+      ...current,
+      title: request.title || current.title,
+      expanded: true,
+      ...(request.startedAt && !current.startedAt ? {startedAt: request.startedAt} : {}),
+      ...(request.callConfig ? {callConfig: request.callConfig} : {}),
+      hostManagesRenewal,
+    })
     if (request.authTicket) {
       // A fresh ticket for the already-running call document: deliver it now if
       // that document is listening, otherwise on its next load/ready.
       pendingTicket = {value: request.authTicket, postedOnLoad: false}
       if (frameReady && postTicket(request.authTicket)) pendingTicket = undefined
     }
-    return
+    if (!hostManagesRenewal) cancelListingRenewal()
+    return {hostManagesRenewal}
   }
 
   // Replacing a call: tell the previous owner, unless it is the same widget
@@ -377,6 +415,7 @@ export const openDockedCall = ({
     origin: parsed.origin,
     host: parsed.host,
     room: getRoom(request.url),
+    ...(request.startedAt ? {startedAt: request.startedAt} : {}),
     title: request.title,
     allow,
     communityAddress,
@@ -385,8 +424,54 @@ export const openDockedCall = ({
     widget,
     expanded: true,
     status: "checking",
+    hostManagesRenewal,
+    ...(request.callConfig ? {callConfig: request.callConfig} : {}),
   })
   checkOtherTabs(id, key)
+  return {hostManagesRenewal}
+}
+
+/**
+ * A remounted widget of the line that opened the docked call re-attaches as its
+ * owner (bound to widget line + community). Returns the summary the widget
+ * expects on `widget:init` (`embeddedFrame`) so it restores its joined state
+ * without another Join and without starting a second renewal scheduler.
+ */
+export const attachDockedCallOwner = ({
+  communityAddress,
+  widgetLineId,
+  ownerId,
+  notifyClosed,
+  requestFreshTicket,
+}: {
+  communityAddress: string
+  widgetLineId: string
+  ownerId: string
+  notifyClosed: DockedCallOwner["notifyClosed"]
+  requestFreshTicket?: DockedCallOwner["requestFreshTicket"]
+}) => {
+  const call = get(dockedCall)
+  if (!call || !communityAddress || call.communityAddress !== communityAddress) return undefined
+  if (call.widgetLineId !== widgetLineId) return undefined
+
+  owner = {id: ownerId, notifyClosed, requestFreshTicket}
+  const expiresAt =
+    renewal?.callId === call.id ? renewal.expiresAt : Number(call.callConfig?.expiresAt) || 0
+
+  return {
+    key: call.key,
+    summary: {
+      active: true,
+      url: call.url,
+      room: call.room,
+      ...(call.startedAt ? {startedAt: call.startedAt} : {}),
+      ...(call.title ? {title: call.title} : {}),
+      ...(expiresAt ? {expiresAt} : {}),
+      ...(call.callConfig ? {callConfig: call.callConfig} : {}),
+      definitionAddress: call.communityAddress,
+      hostManagesRenewal: call.hostManagesRenewal,
+    },
+  }
 }
 
 /** A widget asked to close its call frame. Ignore stale requests from other frames. */
@@ -764,8 +849,14 @@ export const finishDockedCallEnded = (detail: DockedCallEndedMessage) => {
     })
   }
   const runtime = runtimeContext
+  // A mounted owner widget publishes the listing End itself (once, after this
+  // confirmation). Only without one does the host finalize, and only for the
+  // moderator whose End it was.
+  const widgetFinalizes = Boolean(owner)
   closeDockedCall("ended_by_moderator", true, {room: call.room, ...detail})
-  if (runtime && call.startedAt) void finalizeEndedListing(call, runtime)
+  if (!widgetFinalizes && detail.endedBySelf !== false && runtime && call.startedAt) {
+    void finalizeEndedListing(call, runtime)
+  }
 }
 
 const finalizedCallIds = new Set<string>()
@@ -1001,6 +1092,7 @@ const isRenewalBlocked = (call: DockedCall | undefined, callId: string) =>
   Boolean(call.endState) ||
   endRequest?.callId === callId ||
   verifyingEndForId === callId ||
+  !call.hostManagesRenewal ||
   renewal?.callId !== callId
 
 export const maybeRenewDockedCallListing = async () => {
@@ -1009,6 +1101,7 @@ export const maybeRenewDockedCallListing = async () => {
   const state = renewal
   const now = nowSeconds()
   if (!call || !runtime || !call.startedAt || !state || state.callId !== call.id) return
+  if (!CALL_RENEWAL_ENABLED || !call.hostManagesRenewal) return
   if (state.inFlight || now < Math.max(state.dueAt, state.retryAfter)) return
   if (isRenewalBlocked(call, state.callId)) return
 
