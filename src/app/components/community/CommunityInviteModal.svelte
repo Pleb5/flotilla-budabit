@@ -74,18 +74,22 @@
     return Array.from(byAddress.values())
   })
 
+  type DirectGrantSnapshot = {
+    communityAddress: string
+    communityName: string
+    pubkey: string
+    sectionName: string
+    inviteUrl: string
+    alreadyGranted: boolean
+  }
+
   let selectedCommunityAddress = $state(definition?.pointer.address || "")
   let selectedSectionName = $state(initialSectionName)
   let directAddInput = $state(formatInitialInviteeInput(inviteePubkey))
   let directGranting = $state(false)
   let directGrantStatus = $state("")
   let directGrantError = $state("")
-  let directGranted = $state<{
-    pubkey: string
-    sectionName: string
-    inviteUrl: string
-    alreadyGranted: boolean
-  } | null>(null)
+  let directGranted = $state<DirectGrantSnapshot | null>(null)
   let sendingDm = $state(false)
   let dmSent = $state(false)
   let dmError = $state("")
@@ -281,42 +285,68 @@
     )
   })
 
+  const directGrantSelectionKey = $derived(
+    `${activeDefinition?.pointer.address || ""}|${selectedSectionName}|${directAddInput.trim()}`,
+  )
+  let lastDirectGrantSelectionKey = ""
+
+  $effect(() => {
+    const nextKey = directGrantSelectionKey
+    if (lastDirectGrantSelectionKey && nextKey !== lastDirectGrantSelectionKey) {
+      directGranted = null
+      directGrantError = ""
+      dmSent = false
+      dmError = ""
+    }
+    lastDirectGrantSelectionKey = nextKey
+  })
+
   const copyLink = () => {
-    if (inviteUrl) clip(inviteUrl)
+    if (inviteUrl) void clip(inviteUrl)
   }
 
   const handleDirectGrant = async () => {
-    if (directGranting || !activeDefinition || !$pubkey || !canAddDirectly) return
+    if (directGranting || sendingDm || !activeDefinition || !$pubkey || !canAddDirectly) return
     if (!resolvedDirectPubkey) {
       directGrantError = "Paste a valid Nostr npub, nprofile, or 64-character hex pubkey."
       return
     }
 
+    const targetDefinition = activeDefinition
+    const targetCommunityAddress = targetDefinition.pointer.address
+    const targetCommunityName = targetDefinition.metadata.name
+    const targetPubkey = resolvedDirectPubkey
+    const targetSection = selectedSectionName
+    const targetUrl = inviteUrl
+    const targetReportState = effectiveReportState
+    const targetSelectionKey = directGrantSelectionKey
+
     directGranting = true
     directGrantError = ""
     directGrantStatus = "Preparing membership grant..."
+    directGranted = null
     dmSent = false
     dmError = ""
 
-    const targetSection = selectedSectionName
-    const targetUrl = inviteUrl
-
     try {
       const result = await grantCommunitySectionMemberDirectly({
-        definition: activeDefinition,
+        definition: targetDefinition,
         actorPubkey: $pubkey,
-        targetPubkey: resolvedDirectPubkey,
+        targetPubkey,
         sectionName: targetSection,
-        profileListEvents: effectiveProfileListEvents,
-        reportState: effectiveReportState,
+        reportState: targetReportState,
         onStatus: message => (directGrantStatus = message),
       })
 
-      directGranted = {
-        pubkey: resolvedDirectPubkey,
-        sectionName: targetSection,
-        inviteUrl: targetUrl,
-        alreadyGranted: result.alreadyGranted,
+      if (directGrantSelectionKey === targetSelectionKey) {
+        directGranted = {
+          communityAddress: targetCommunityAddress,
+          communityName: targetCommunityName,
+          pubkey: targetPubkey,
+          sectionName: targetSection,
+          inviteUrl: targetUrl,
+          alreadyGranted: result.alreadyGranted,
+        }
       }
       pushToast({
         theme: "success",
@@ -326,7 +356,9 @@
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : "Direct grant failed."
-      directGrantError = message
+      if (directGrantSelectionKey === targetSelectionKey) {
+        directGrantError = message
+      }
       pushToast({theme: "error", message})
     } finally {
       directGranting = false
@@ -335,23 +367,28 @@
   }
 
   const handleSendInviteDm = async () => {
-    if (sendingDm || !directGranted || !activeDefinition) return
+    const granted = directGranted
+    if (sendingDm || directGranting || !granted) return
 
     sendingDm = true
     dmError = ""
 
-    const message = `You've been added to ${activeDefinition.metadata.name} (${directGranted.sectionName}). Open the invite link to jump in: ${directGranted.inviteUrl}`
+    const message = `You've been added to ${granted.communityName} (${granted.sectionName}). Open the invite link to jump in: ${granted.inviteUrl}`
 
     try {
       await sendDirectMessage({
-        recipientPubkey: directGranted.pubkey,
+        recipientPubkey: granted.pubkey,
         content: message,
       })
-      dmSent = true
+      if (directGranted === granted) {
+        dmSent = true
+      }
       pushToast({theme: "success", message: "Invite link sent via DM."})
     } catch (error) {
       const errMessage = error instanceof Error ? error.message : "Could not send DM."
-      dmError = errMessage
+      if (directGranted === granted) {
+        dmError = errMessage
+      }
       pushToast({theme: "error", message: errMessage})
     } finally {
       sendingDm = false
@@ -388,6 +425,7 @@
           <select
             class="select select-bordered w-full"
             aria-label="Community"
+            disabled={directGranting || sendingDm}
             bind:value={selectedCommunityAddress}>
             {#each selectableDefinitions as item (item.pointer.address)}
               <option value={item.pointer.address}>{item.metadata.name}</option>
@@ -405,6 +443,7 @@
         <select
           class="select select-bordered w-full"
           aria-label="Invite section"
+          disabled={directGranting || sendingDm}
           bind:value={selectedSectionName}>
           {#each sections as section (section.name)}
             <option value={section.name}>{section.name}</option>
@@ -499,7 +538,7 @@
               class="input input-bordered input-sm w-full font-mono text-xs"
               aria-label="Invitee npub or nprofile"
               placeholder="npub1... or nprofile1..."
-              disabled={directGranting}
+              disabled={directGranting || sendingDm}
               bind:value={directAddInput} />
           {/snippet}
         </Field>
@@ -525,7 +564,7 @@
             type="submit"
             class="btn btn-primary btn-sm"
             data-testid="invite-add-directly-btn"
-            disabled={directGranting || !resolvedDirectPubkey}>
+            disabled={directGranting || sendingDm || !resolvedDirectPubkey}>
             <Spinner loading={directGranting}>Add directly</Spinner>
           </Button>
         </div>
@@ -536,16 +575,16 @@
             data-testid="invite-direct-grant-success">
             <p class="font-medium text-success">
               {#if directGranted.alreadyGranted}
-                Already a member of {directGranted.sectionName}.
+                Already a member of {directGranted.communityName} ({directGranted.sectionName}).
               {:else}
-                Access granted for {directGranted.sectionName}.
+                Access granted for {directGranted.communityName} ({directGranted.sectionName}).
               {/if}
             </p>
             <div class="flex flex-wrap items-center gap-2">
               <Button
                 class="btn btn-neutral btn-sm"
                 data-testid="invite-send-dm-btn"
-                disabled={sendingDm || dmSent}
+                disabled={sendingDm || directGranting || dmSent}
                 onclick={handleSendInviteDm}>
                 <Icon icon={Letter} size={4} />
                 <Spinner loading={sendingDm}>
@@ -554,7 +593,10 @@
               </Button>
               <Button
                 class="btn btn-ghost btn-sm"
-                onclick={() => void goto(makeChatPath(directGranted!.pubkey))}>
+                onclick={() => {
+                  const recipient = directGranted?.pubkey
+                  if (recipient) void goto(makeChatPath(recipient))
+                }}>
                 Open chat
               </Button>
             </div>
