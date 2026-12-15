@@ -47,7 +47,7 @@ nak req -k 35128 -a <pubkey> -d club wss://relay.budabit.club | head -1 > previo
 node scripts/nsite-manifest.mjs --build build --pubkey <pubkey> --d club \
   --out /tmp/budabit-nsite --server https://blossom.budabit.club \
   --title "BudaBit.club" --description "... <commit> ..." \
-  --source https://github.com/Pleb5/flotilla-budabit.git \
+  --source https://grasp.budabit.club/npub16p8v7varqwjes5hak6q7mz6pygqm4pwc6gve4mrned3xs8tz42gq7kfhdw/flotilla-budabit.git \
   --previous previous.json --snapshot --gateway nsite.run --gateway nwb.tf
 
 # Upload only missing blobs, in one signed nak process.
@@ -61,6 +61,10 @@ nak-account run --as <alias> -- blossom -s https://blossom.budabit.club upload <
 # Byte-for-byte gateway check of every path, plus deep links.
 node scripts/check-nsite-gateway.mjs signed-manifest.json nsite.run
 ```
+
+The manifest has a single `source` tag, so it names the primary clone URL on
+BudaBit's own GRASP server. GitHub
+(https://github.com/Pleb5/flotilla-budabit.git) is the secondary mirror.
 
 Upload `uploads.tsv` column 4 (the staged path), not the build path, for
 `.webmanifest`. Verify every blob is present before signing the manifest. Read

@@ -11,7 +11,9 @@ The current architecture is community-first. A deployment can point at a default
 Use Node.js 22 (Jod) and pnpm 10.12.4, matching `.nvmrc` and `package.json`.
 
 ```sh
-git clone --branch master https://github.com/Pleb5/flotilla-budabit.git budabit
+git clone --branch master https://grasp.budabit.club/npub16p8v7varqwjes5hak6q7mz6pygqm4pwc6gve4mrned3xs8tz42gq7kfhdw/flotilla-budabit.git budabit
+# or, from the GitHub mirror:
+# git clone --branch master https://github.com/Pleb5/flotilla-budabit.git budabit
 cd budabit
 pnpm run build-in-production
 ```

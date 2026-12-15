@@ -47,7 +47,9 @@ pnpm --version
 
 ```bash
 # Clone the development branch, including all package sources
-git clone --branch dev https://github.com/Pleb5/flotilla-budabit.git budabit
+git clone --branch dev https://grasp.budabit.club/npub16p8v7varqwjes5hak6q7mz6pygqm4pwc6gve4mrned3xs8tz42gq7kfhdw/flotilla-budabit.git budabit
+# or, from the GitHub mirror:
+# git clone --branch dev https://github.com/Pleb5/flotilla-budabit.git budabit
 cd budabit
 # Create a branch for your contribution
 git switch -c my-feature
@@ -259,7 +261,9 @@ To run your own Budabit instance, it's as simple as:
 
 ```sh
 # Clone production and its package sources
-git clone --branch master https://github.com/Pleb5/flotilla-budabit.git budabit
+git clone --branch master https://grasp.budabit.club/npub16p8v7varqwjes5hak6q7mz6pygqm4pwc6gve4mrned3xs8tz42gq7kfhdw/flotilla-budabit.git budabit
+# or, from the GitHub mirror:
+# git clone --branch master https://github.com/Pleb5/flotilla-budabit.git budabit
 cd budabit
 
 # Build for production (installs deps, rebuilds native modules, then runs build.sh)
