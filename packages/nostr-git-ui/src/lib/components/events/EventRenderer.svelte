@@ -9,6 +9,7 @@
   import GitIssueComponent from "./GitIssueComponent.svelte";
   import GitCommentComponent from "./GitCommentComponent.svelte";
   import GitPermalinkComponent from "./GitPermalinkComponent.svelte";
+  import GitCodeSnippetComponent from "./GitCodeSnippetComponent.svelte";
   import GitStatusComponent from "./GitStatusComponent.svelte";
   import UnknownEventComponent from "./UnknownEventComponent.svelte";
 
@@ -39,6 +40,8 @@
         return "git-repo";
       case 30618:
         return "git-repo-state";
+      case 1337:
+        return "git-code-snippet";
       case 1621:
         return "git-issue";
       case 1623:
@@ -65,7 +68,7 @@
 
   const checkIfKnownEvent = (kind: number): boolean => {
     const knownKinds = [
-      30617, 30618, 1621, 1623, 1630, 1631, 1632, 1633, 7, 10002, 14, 1111, 31922,
+      1337, 30617, 30618, 1621, 1623, 1630, 1631, 1632, 1633, 7, 10002, 14, 1111, 31922,
     ];
     return knownKinds.includes(kind);
   };
@@ -92,6 +95,8 @@
     <GitCommentFeed event={event} relays={shareRelays} />
   {:else if componentType === "git-permalink"}
     <GitPermalinkComponent event={event} relays={shareRelays} />
+  {:else if componentType === "git-code-snippet"}
+    <GitCodeSnippetComponent event={event} relays={shareRelays} />
   {:else if componentType === "git-status"}
     {#if isStatusEvent(event as unknown as Nip34Event)}
       <GitStatusFeed event={event as StatusEvent} />
@@ -119,6 +124,8 @@
     <GitCommentComponent event={event} relays={shareRelays} />
   {:else if componentType === "git-permalink"}
     <GitPermalinkComponent event={event} relays={shareRelays} />
+  {:else if componentType === "git-code-snippet"}
+    <GitCodeSnippetComponent event={event} relays={shareRelays} />
   {:else if componentType === "git-status"}
     <GitStatusComponent event={event} relays={shareRelays} />
   {:else if isKnownEvent}

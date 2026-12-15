@@ -40,7 +40,7 @@ import {
   parseCommunityNaddr,
   parseTargetedPublication,
 } from "@app/core/community"
-import {GIT_PERMALINK_KIND, SMART_WIDGET_KIND} from "@app/core/community-feeds"
+import {CODE_SNIPPET_KIND, GIT_PERMALINK_KIND, SMART_WIDGET_KIND} from "@app/core/community-feeds"
 import {COMMIT_COMMENT_KIND} from "@app/core/commit-comments"
 import {getInboundRepoPublicationAddresses} from "@app/core/repo-publication"
 import {getEventRelayHints, makeEventNevent, normalizeRelayHints} from "@app/util/event-links"
@@ -679,7 +679,9 @@ export const getGitEventPath = async (event: TrustedEvent, relays: string[]) => 
     return undefined
   }
 
-  if (event.kind === GIT_PERMALINK_KIND) return getGitPermalinkPath(event, basePath)
+  if (event.kind === GIT_PERMALINK_KIND || event.kind === CODE_SNIPPET_KIND) {
+    return getGitPermalinkPath(event, basePath)
+  }
 
   return undefined
 }

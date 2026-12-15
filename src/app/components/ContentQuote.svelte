@@ -98,12 +98,13 @@
   import TradeEventCard from "@app/components/TradeEventCard.svelte"
   import {isTradeEventKind} from "@app/util/trade-events"
   import ArticleCard from "@app/components/ArticleCard.svelte"
+  import CodeSnippetCard from "@app/components/CodeSnippetCard.svelte"
   import {isArticleKind} from "@app/util/articles"
   import NoteContentMinimal from "@app/components/NoteContentMinimal.svelte"
   import ProfileLink from "@app/components/ProfileLink.svelte"
   import ModeratedContent from "@app/components/community/ModeratedContent.svelte"
   import {deriveEvent, entityLink} from "@app/core/state"
-  import {SMART_WIDGET_KIND} from "@app/core/community-feeds"
+  import {CODE_SNIPPET_KIND, SMART_WIDGET_KIND} from "@app/core/community-feeds"
   import {installWidgetFromEvent} from "@app/core/commands"
   import {activeCommunityReportState} from "@app/core/community-state"
   import {getPreferredRepoPublicationAddress} from "@app/core/repo-publication"
@@ -768,6 +769,10 @@
 {#if censorReason}
   <div class="my-2 block w-full max-w-full text-left">
     <ModeratedContent reason={censorReason} compact />
+  </div>
+{:else if $quote && $quote.kind === CODE_SNIPPET_KIND}
+  <div class="my-2 block w-full min-w-0 max-w-full text-left">
+    <CodeSnippetCard event={$quote} relays={mergedRelays} />
   </div>
 {:else if $quote && $quote.kind === 1623}
   {@const permalinkHref = buildPermalinkHref($quote, mergedRelays, diffHash)}
