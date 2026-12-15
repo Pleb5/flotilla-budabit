@@ -42,6 +42,7 @@
     detachDockedCallOwner,
     dockedCall,
     getCallKey,
+    getDockedCallRoom,
     openDockedCall,
     setDockedCallExpanded,
     updateDockedCallRuntimeContext,
@@ -646,6 +647,7 @@
         ...(deferredVisibility ? {onVisibilityRequest: handleVisibilityRequest} : {}),
         onOpenEmbeddedFrame: openEmbeddedFrame,
         onCloseEmbeddedFrame: closeEmbeddedFrame,
+        getJoinedCallRoom: () => getDockedCallRoom(getCommunityContext()?.definitionAddress || ""),
       }
       bridgeExtension = ext
       bridge = new ExtensionBridge(ext, {allowOpaqueOrigin: true})

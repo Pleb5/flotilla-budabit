@@ -338,6 +338,8 @@ export type LoadedWidgetExtension = {
   onVisibilityRequest?: (request: WidgetVisibilityRequest) => void
   onOpenEmbeddedFrame?: (request: WidgetEmbeddedFrameRequest) => void
   onCloseEmbeddedFrame?: () => void
+  /** Internal host callback: room of the call this widget's community has docked. */
+  getJoinedCallRoom?: () => string | undefined
   /** Repository context when loaded for a specific repository */
   repoContext?: RepoContext
 }

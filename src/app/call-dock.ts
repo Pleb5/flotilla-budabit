@@ -248,7 +248,8 @@ const getRuntimeDescriptors = (runtime: CommunityWidgetRuntimeContext) => {
 /**
  * Reads the community's active-call config on behalf of the docked call, so an
  * End is observed even while the call widget is not mounted (another route).
- * Resolves true only for an authoritative "ended" record.
+ * The joined room is passed so the bridge returns that room's own newest
+ * record. Resolves true only for an authoritative "ended" record.
  */
 export const checkDockedCallEnded = async () => {
   const call = get(dockedCall)
@@ -265,6 +266,7 @@ export const checkDockedCallEnded = async () => {
     widget: call.widget,
     origin: call.origin,
     communityRuntimeContext: runtime,
+    getJoinedCallRoom: () => call.room,
   }
 
   try {

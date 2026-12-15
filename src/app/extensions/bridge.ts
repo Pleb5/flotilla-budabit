@@ -1274,23 +1274,81 @@ const selectAuthorizedLiveStreams = ({
     )
     .slice(0, limit)
 
+const COMMUNITY_CALL_CONFIG_NAMESPACE = "budabit-community-call"
+const COMMUNITY_CALL_CONFIG_KEY = "active-call"
+
+const normalizeCallRoomId = (value: unknown) =>
+  typeof value === "string"
+    ? value
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 80)
+    : ""
+
+/**
+ * Each moderator has their own active-call record, so the newest record overall
+ * can belong to a different room than the call the viewer joined. For a joined
+ * room, return that room's newest record (live or ended) so another moderator's
+ * newer record cannot hide its End. Ended records without a room apply to the
+ * room that was the newest live call when they were published.
+ */
+const selectJoinedCallConfigEvent = (events: any[], joinedRoom: string) => {
+  const room = normalizeCallRoomId(joinedRoom)
+  if (!room) return undefined
+
+  const ascending = events
+    .slice()
+    .sort((a, b) => (isPreferredEvent(a, b) ? 1 : isPreferredEvent(b, a) ? -1 : 0))
+  let newestLiveRoom = ""
+  let selected: any
+
+  for (const event of ascending) {
+    const config = parseSharedConfigContent(event)
+    if (!config || typeof config !== "object") continue
+
+    const configRoom = normalizeCallRoomId(config.room)
+    if (config.status === "live" && configRoom) {
+      newestLiveRoom = configRoom
+      if (configRoom === room) selected = event
+    } else if (config.status === "ended" && (configRoom || newestLiveRoom) === room) {
+      selected = event
+    }
+  }
+
+  return selected
+}
+
 const selectCommunitySharedConfigEvent = (
   events: any[],
   resolved: ResolvedCommunityEventDescriptor[],
+  joinedCallRoom = "",
 ) => {
-  return events
-    .filter(event =>
-      isAuthorizedCommunitySharedConfigEvent({
-        event,
-        descriptorAuthorities: resolved,
-        allowDescriptorChanges: true,
-      }),
-    )
-    .reduce(
+  const authorized = events.filter(event =>
+    isAuthorizedCommunitySharedConfigEvent({
+      event,
+      descriptorAuthorities: resolved,
+      allowDescriptorChanges: true,
+    }),
+  )
+
+  return (
+    (joinedCallRoom ? selectJoinedCallConfigEvent(authorized, joinedCallRoom) : undefined) ||
+    authorized.reduce(
       (current, event) => (isPreferredEvent(event, current) ? event : current),
       undefined as any,
     )
+  )
 }
+
+const getJoinedCallRoom = (
+  ext: LoadedExtension | undefined,
+  request: {namespace: string; key: string},
+) =>
+  request.namespace === COMMUNITY_CALL_CONFIG_NAMESPACE && request.key === COMMUNITY_CALL_CONFIG_KEY
+    ? ext?.getJoinedCallRoom?.() || ""
+    : ""
 
 const SHARED_CONFIG_REFRESH_TTL_MS = 8_000
 const MAX_SHARED_CONFIG_REFRESH_SCOPES = 100
@@ -2388,7 +2446,8 @@ registerBridgeHandler("community:querySharedConfig", async (payload, ext) => {
       }),
       ...(refreshedResult?.events || []),
     ])
-    const cachedSelected = selectCommunitySharedConfigEvent(cachedEvents, resolved)
+    const joinedCallRoom = getJoinedCallRoom(ext, request)
+    const cachedSelected = selectCommunitySharedConfigEvent(cachedEvents, resolved, joinedCallRoom)
 
     if (cachedSelected) {
       void refreshCommunitySharedConfig({
@@ -2426,6 +2485,7 @@ registerBridgeHandler("community:querySharedConfig", async (payload, ext) => {
     const selected = selectCommunitySharedConfigEvent(
       dedupeEvents([...cachedEvents, ...loadedResult.events]),
       resolved,
+      joinedCallRoom,
     )
 
     if (!selected && !loadedResult.complete) throw makeCommunityQueryTimeoutError()
@@ -2546,9 +2606,11 @@ registerBridgeHandler("community:publishSharedConfig", async (payload, ext) => {
       })
       if (!loadedResult.complete) throw makeCommunityQueryTimeoutError()
 
+      // Match the revision the widget was given by querySharedConfig.
       const selected = selectCommunitySharedConfigEvent(
         dedupeEvents([...cachedEvents, ...loadedResult.events]),
         resolved,
+        getJoinedCallRoom(ext, request),
       )
       const currentRevision = selected?.id || null
       if (currentRevision !== request.expectedRevision) {
