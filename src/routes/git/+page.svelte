@@ -1616,7 +1616,7 @@
 
   const filteredSnippets = $derived.by(() => filteredSnippetEntries.map(entry => entry.event))
 
-  const getSnippetShareRelays = (event: NostrEvent) => {
+  const getSnippetShareRelays = (event: TrustedEvent) => {
     const eventRelays = getEventShareRelayHints(event as any)
     if (eventRelays.length > 0) return eventRelays
 

@@ -49,6 +49,7 @@ export const selectedLineField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
+export const GIT_CODE_SNIPPET = 1337 as const;
 export const CREATE_CODE_SNIPPET_CONTEXT_KEY = "nostr-git:create-code-snippet";
 
 export interface CodeSnippetDraft {

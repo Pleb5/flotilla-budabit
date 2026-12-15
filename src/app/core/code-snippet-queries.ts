@@ -42,10 +42,7 @@ export const makeMyPermalinksFilter = (
   limit,
 })
 
-export const deriveMyCodeSnippetsStore = (
-  authorPubkey: string,
-  limit = MY_SNIPPETS_QUERY_LIMIT,
-) =>
+export const deriveMyCodeSnippetsStore = (authorPubkey: string, limit = MY_SNIPPETS_QUERY_LIMIT) =>
   deriveEventsDesc(
     deriveEventsById({
       repository,
@@ -53,10 +50,7 @@ export const deriveMyCodeSnippetsStore = (
     }),
   )
 
-export const deriveMyPermalinksStore = (
-  authorPubkey: string,
-  limit = MY_SNIPPETS_QUERY_LIMIT,
-) =>
+export const deriveMyPermalinksStore = (authorPubkey: string, limit = MY_SNIPPETS_QUERY_LIMIT) =>
   deriveEventsDesc(
     deriveEventsById({
       repository,

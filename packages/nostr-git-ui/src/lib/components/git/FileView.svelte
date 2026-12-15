@@ -18,7 +18,7 @@
   import { toast } from "../../stores/toast.js";
   import { toUserMessage } from "../../utils/gitErrorUi";
   import type { FileEntry, PermalinkEvent } from "@nostr-git/core/types";
-  import { GIT_CODE_SNIPPET, GIT_PERMALINK } from "@nostr-git/core/types";
+  import { GIT_PERMALINK } from "@nostr-git/core/types";
   import type { Repo } from "./Repo.svelte";
   import CodeMirror from "svelte-codemirror-editor";
   import { detectFileType, type FileTypeInfo } from "../../utils/fileTypeDetection.js";
@@ -45,6 +45,7 @@
     buildSelectionHash,
     clearSelectionHashWithoutScroll,
     CREATE_CODE_SNIPPET_CONTEXT_KEY,
+    GIT_CODE_SNIPPET,
     replaceSelectionHashWithoutScroll,
     selectedLineField,
     setSelectedLineEffect,
