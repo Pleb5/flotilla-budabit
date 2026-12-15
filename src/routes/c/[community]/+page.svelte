@@ -13,6 +13,7 @@
   import CalendarMinimalistic from "@assets/icons/calendar-minimalistic.svg?dataurl"
   import Git from "@assets/icons/git.svg?dataurl"
   import StarFallMinimalistic from "@assets/icons/star-fall-minimalistic.svg?dataurl"
+  import UserPlus from "@assets/icons/user-plus.svg?dataurl"
   import Icon from "@lib/components/Icon.svelte"
   import Button from "@lib/components/Button.svelte"
   import Confirm from "@lib/components/Confirm.svelte"
@@ -29,6 +30,7 @@
   import CommunityStarButton from "@app/components/community/CommunityStarButton.svelte"
   import CommunityJoinStatus from "@app/components/community/CommunityJoinStatus.svelte"
   import CommunityShareButton from "@app/components/community/CommunityShareButton.svelte"
+  import CommunityInviteModal from "@app/components/community/CommunityInviteModal.svelte"
   import PerformanceDiagnosticsStatus from "@app/components/PerformanceDiagnosticsStatus.svelte"
   import {PERFORMANCE_DIAGNOSTICS_ENABLED} from "@app/core/feature-flags"
   import {
@@ -71,6 +73,7 @@
     canWriteCommunityTarget,
     getCommunityTargetWriterPubkeys,
   } from "@app/core/community-permissions"
+  import {canUserInviteToCommunity} from "@app/core/community-invite"
   import {isCommunityPersonBanned} from "@app/core/community-reports"
   import {RELAY_REQUEST_PRIORITY} from "@app/core/relay-policy"
   import {
@@ -625,6 +628,26 @@
     if (communityPointer) pushModal(CommunityRoomCreate, {community: communityPointer})
   }
 
+  const canInvite = $derived(
+    Boolean(
+      $pubkey &&
+      communityAuthorityReady &&
+      routeCommunityDefinition &&
+      canUserInviteToCommunity({
+        definition: routeCommunityDefinition,
+        userPubkey: $pubkey,
+        profileListEvents: $activeCommunityProfileListEvents,
+        reportState: $activeCommunityReportState,
+      }),
+    ),
+  )
+
+  const openInviteModal = () => {
+    if (routeCommunityDefinition) {
+      pushModal(CommunityInviteModal, {definition: routeCommunityDefinition})
+    }
+  }
+
   const respondToModeratorInvite = (declined: boolean) => {
     const invites = Array.from(
       new Map(
@@ -929,6 +952,15 @@
     <CommunityJoinStatus />
     {#if communityPointer}
       <div class="flex w-full justify-end gap-2">
+        {#if canInvite}
+          <Button
+            class="btn btn-primary btn-sm"
+            aria-label="Invite to community"
+            onclick={openInviteModal}>
+            <Icon icon={UserPlus} size={4} />
+            Invite
+          </Button>
+        {/if}
         <CommunityShareButton
           value={communityPointer}
           definitionRelays={routeCommunityDefinition?.relays || []} />

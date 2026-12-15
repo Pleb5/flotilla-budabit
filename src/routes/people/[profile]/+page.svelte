@@ -21,6 +21,7 @@
   import Magnifier from "@assets/icons/magnifier.svg?dataurl"
   import PenNewSquare from "@assets/icons/pen-new-square.svg?dataurl"
   import UserCircle from "@assets/icons/user-circle.svg?dataurl"
+  import UserPlus from "@assets/icons/user-plus.svg?dataurl"
   import UsersGroup from "@assets/icons/users-group-rounded.svg?dataurl"
   import Button from "@lib/components/Button.svelte"
   import Icon from "@lib/components/Icon.svelte"
@@ -40,11 +41,16 @@
   import ProfileInfo from "@app/components/ProfileInfo.svelte"
   import ProfileBadges from "@app/components/ProfileBadges.svelte"
   import RepoCollectButton from "@app/components/RepoCollectButton.svelte"
+  import CommunityInviteModal from "@app/components/community/CommunityInviteModal.svelte"
   import {
+    activeCommunityProfileListEvents,
+    activeCommunityReportState,
+    activeExactCommunityDefinition,
     activeExactCommunityPointer,
     activeUserCommunityRefs,
     COMMUNITY_DISCOVERY_RELAYS,
   } from "@app/core/community-state"
+  import {canUserInviteToCommunity} from "@app/core/community-invite"
   import {
     COMMUNITY_DEFINITION_KIND,
     PROFILE_LIST_KIND,
@@ -493,6 +499,28 @@
 
   const startEdit = () => pushModal(ProfileEdit)
 
+  const activeInviteDefinition = $derived(
+    $sessionPubkey &&
+      $activeExactCommunityDefinition &&
+      canUserInviteToCommunity({
+        definition: $activeExactCommunityDefinition,
+        userPubkey: $sessionPubkey,
+        profileListEvents: $activeCommunityProfileListEvents,
+        reportState: $activeCommunityReportState,
+      })
+      ? $activeExactCommunityDefinition
+      : undefined,
+  )
+  const canInviteToCommunity = $derived(
+    Boolean($sessionPubkey && (activeInviteDefinition || $activeUserCommunityRefs.length > 0)),
+  )
+  const openInviteModal = () => {
+    pushModal(CommunityInviteModal, {
+      definition: activeInviteDefinition,
+      inviteePubkey: !isSelf ? targetPubkey : "",
+    })
+  }
+
   const openBack = () => history.back()
 
   onMount(() => {
@@ -661,6 +689,14 @@
                   <Button class="btn btn-neutral btn-xs min-h-0 px-2 sm:btn-sm" onclick={startEdit}>
                     <Icon icon={PenNewSquare} size={4} />
                     Edit profile
+                  </Button>
+                {/if}
+                {#if canInviteToCommunity}
+                  <Button
+                    class="btn btn-outline btn-primary btn-xs min-h-0 px-2 sm:btn-sm"
+                    onclick={openInviteModal}>
+                    <Icon icon={UserPlus} size={4} />
+                    Invite to community
                   </Button>
                 {/if}
               </div>

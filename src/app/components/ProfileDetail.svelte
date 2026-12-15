@@ -10,6 +10,7 @@
   import MedalStar from "@assets/icons/medal-star.svg?dataurl"
   import MenuDots from "@assets/icons/menu-dots.svg?dataurl"
   import UserCircle from "@assets/icons/user-circle.svg?dataurl"
+  import UserPlus from "@assets/icons/user-plus.svg?dataurl"
   import {fly} from "@lib/transition"
   import Icon from "@lib/components/Icon.svelte"
   import Link from "@lib/components/Link.svelte"
@@ -25,14 +26,17 @@
   import EventInfo from "@app/components/EventInfo.svelte"
   import ProfileBadges from "@app/components/ProfileBadges.svelte"
   import CommunityBadgeAwardForm from "@app/components/CommunityBadgeAwardForm.svelte"
+  import CommunityInviteModal from "@app/components/community/CommunityInviteModal.svelte"
   import {
     activeCommunityBootstrapStatus,
     activeExactCommunityDefinition,
     activeExactCommunityPointer,
     activeCommunityProfileListEvents,
     activeCommunityReportState,
+    activeUserCommunityRefs,
   } from "@app/core/community-state"
   import {canCreateCommunityBadge} from "@app/core/community-badges"
+  import {canUserInviteToCommunity} from "@app/core/community-invite"
   import {pushModal, closeTopModal} from "@app/util/modal"
   import {makeChatPath, makeProfilePath} from "@app/util/routes"
   import {deriveBudabitProfile} from "@app/core/profile-resolver"
@@ -87,6 +91,30 @@
     pushModal(EventInfo, {url: profileUrl, relays: relayHints, event: $profile!.event})
 
   const openChat = () => goto(chatPath)
+
+  const activeInviteDefinition = $derived(
+    $sessionPubkey &&
+      $activeExactCommunityDefinition &&
+      $activeCommunityBootstrapStatus.loaded &&
+      !$activeCommunityBootstrapStatus.loading &&
+      canUserInviteToCommunity({
+        definition: $activeExactCommunityDefinition,
+        userPubkey: $sessionPubkey,
+        profileListEvents: $activeCommunityProfileListEvents,
+        reportState: $activeCommunityReportState,
+      })
+      ? $activeExactCommunityDefinition
+      : undefined,
+  )
+  const canInviteToCommunity = $derived(
+    Boolean($sessionPubkey && (activeInviteDefinition || $activeUserCommunityRefs.length > 0)),
+  )
+  const openInviteModal = () => {
+    pushModal(CommunityInviteModal, {
+      definition: activeInviteDefinition,
+      inviteePubkey: pubkey !== $sessionPubkey ? pubkey : "",
+    })
+  }
 
   const toggleMenu = (pubkey: string) => {
     showMenu = !showMenu
@@ -147,6 +175,12 @@
   {#if $sessionPubkey === pubkey}
     <Button class="btn btn-neutral btn-sm self-start" onclick={() => pushModal(ProfileEdit)}
       >Edit profile</Button>
+  {/if}
+  {#if canInviteToCommunity}
+    <Button class="btn btn-outline btn-primary btn-sm self-start" onclick={openInviteModal}>
+      <Icon icon={UserPlus} size={4} />
+      Invite to community
+    </Button>
   {/if}
   {#if verifiedMaintainerForRepo}
     <div class="flex flex-wrap items-center gap-2">

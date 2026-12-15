@@ -22,6 +22,7 @@
   import {DELETE, makeEvent, type TrustedEvent} from "@welshman/util"
   import Magnifier from "@assets/icons/magnifier.svg?dataurl"
   import ShieldUser from "@assets/icons/shield-user.svg?dataurl"
+  import UserPlus from "@assets/icons/user-plus.svg?dataurl"
   import Icon from "@lib/components/Icon.svelte"
   import InlinePopover from "@lib/components/InlinePopover.svelte"
   import PageBar from "@lib/components/PageBar.svelte"
@@ -31,6 +32,7 @@
   import Field from "@lib/components/Field.svelte"
   import Spinner from "@lib/components/Spinner.svelte"
   import CommunityMenuButton from "@app/components/CommunityMenuButton.svelte"
+  import CommunityInviteModal from "@app/components/community/CommunityInviteModal.svelte"
   import ProfileDetail from "@app/components/ProfileDetail.svelte"
   import ProfileCircle from "@app/components/ProfileCircle.svelte"
   import ProfileLink from "@app/components/ProfileLink.svelte"
@@ -82,6 +84,7 @@
     selectCommunityMemberList,
     type CommunityMemberListItem,
   } from "@app/core/community-membership"
+  import {canUserInviteToCommunity} from "@app/core/community-invite"
   import {isCommunityAdmin, isCommunityPersonBanned} from "@app/core/community-reports"
   import {getPeopleSearchTextScore} from "@app/util/people-search"
   import {
@@ -168,6 +171,25 @@
   const currentUserBanned = $derived(
     isCommunityPersonBanned($activeCommunityReportState, $pubkey || ""),
   )
+  const canInviteToCommunity = $derived(
+    Boolean(
+      $pubkey &&
+      communityBootstrapReady &&
+      communityAuthorityReadiness === "ready" &&
+      $activeExactCommunityDefinition &&
+      canUserInviteToCommunity({
+        definition: $activeExactCommunityDefinition,
+        userPubkey: $pubkey,
+        profileListEvents: $activeCommunityProfileListEvents,
+        reportState: $activeCommunityReportState,
+      }),
+    ),
+  )
+  const openInviteModal = () => {
+    if ($activeExactCommunityDefinition) {
+      pushModal(CommunityInviteModal, {definition: $activeExactCommunityDefinition})
+    }
+  }
   const communityPublishRelays = $derived(
     getCommunityScopedPublishRelays($activeExactCommunityDefinition),
   )
@@ -1322,7 +1344,13 @@
               Current non-banned members, moderator invitations, and the community owner.
             </p>
           </div>
-          <div class="flex flex-wrap gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            {#if canInviteToCommunity}
+              <Button class="btn btn-primary btn-sm" onclick={openInviteModal}>
+                <Icon icon={UserPlus} size={4} />
+                Invite
+              </Button>
+            {/if}
             <span class="badge badge-neutral"
               >{pluralize(memberItems.length, "person", "people")}</span>
             <span class="badge badge-info">{pluralize(moderatorMemberCount, "moderator")}</span>
