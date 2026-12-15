@@ -8,7 +8,11 @@
     dockedCall,
     handleDockedCallFrameLoad,
     handleDockedCallFrameReady,
-    isDockedCallEndedMessage,
+    finishDockedCallEnded,
+    handleDockedCallEndResult,
+    parseDockedCallEndedMessage,
+    retryDockedCallEnd,
+    setListingFinalizeFailedHandler,
     moveDockedCallHere,
     setCallMovedToAnotherTabHandler,
     setDockedCallExpanded,
@@ -53,14 +57,16 @@
     if (event.data?.type === "budabit-community-call:ready") {
       handleDockedCallFrameReady(iframeRef.contentWindow)
     } else if (event.data?.type === "budabit-community-call:ended") {
-      if (!isDockedCallEndedMessage(event.data)) return
-      const {room, endedBy, message} = event.data as Record<string, unknown>
-      closeDockedCall("ended_by_moderator", true, {
-        ...(typeof room === "string" && room ? {room} : {}),
-        ...(typeof endedBy === "string" && endedBy ? {endedBy} : {}),
-        ...(typeof message === "string" && message ? {message} : {}),
-      })
+      // The SFU ended the call: authoritative for everyone in it.
+      const detail = parseDockedCallEndedMessage(event.data)
+      if (!detail) return
+      finishDockedCallEnded(detail)
       pushToast({message: "Call ended by moderator"})
+    } else if (event.data?.type === "budabit-community-call:endCallResult") {
+      if (handleDockedCallEndResult(event.data) === "confirmed") {
+        finishDockedCallEnded({})
+        pushToast({message: "Call ended by moderator"})
+      }
     } else if (event.data?.type === "budabit-community-call:left") {
       closeDockedCall("host")
     }
@@ -127,9 +133,17 @@
     setCallMovedToAnotherTabHandler(() =>
       pushToast({message: "The community call moved to another tab."}),
     )
+    setListingFinalizeFailedHandler(() =>
+      pushToast({
+        theme: "warning",
+        message:
+          "The call ended, but its community listing could not be updated. It will expire on its own.",
+      }),
+    )
     return () => {
       window.removeEventListener("message", handleMessage)
       setCallMovedToAnotherTabHandler(undefined)
+      setListingFinalizeFailedHandler(undefined)
     }
   })
 </script>
@@ -173,6 +187,24 @@
       {/if}
       <button type="button" class="btn btn-error btn-xs" onclick={leave}>Leave</button>
     </div>
+    {#if call.endState === "pending"}
+      <div class="bg-base-300 px-3 py-1 text-xs text-base-content" role="status">
+        Ending the call for everyone…
+      </div>
+    {:else if call.endState === "unconfirmed"}
+      <div
+        class="flex flex-wrap items-center gap-2 bg-warning/20 px-3 py-1 text-xs text-warning-content"
+        role="alert">
+        <span class="flex-1"
+          >The call server did not confirm the End. People may still be in it.</span>
+        <button
+          type="button"
+          class="btn btn-warning btn-xs"
+          onclick={() => void retryDockedCallEnd()}>
+          Retry End
+        </button>
+      </div>
+    {/if}
     {#if fullscreenError}
       <div class="bg-warning/20 px-3 py-1 text-xs text-warning-content">{fullscreenError}</div>
     {/if}
