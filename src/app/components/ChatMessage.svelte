@@ -63,11 +63,19 @@
   let plaintext = $state<string | undefined>(getPlaintext(event))
   let decrypting = $state(false)
   let decryptFailed = $state(false)
+  let decryptRetryAttempt = $state(0)
+
+  const retryDecryption = (e: MouseEvent) => {
+    e.stopPropagation()
+    if (decrypting || !$pubkey || !$signer) return
+    decryptRetryAttempt += 1
+  }
 
   const displayContent = $derived(plaintext ?? "")
   const displayEvent = $derived(plaintext !== undefined ? {...event, content: plaintext} : event)
 
   $effect(() => {
+    void decryptRetryAttempt
     let cancelled = false
     const controller = new AbortController()
     const eventId = event.id
@@ -194,7 +202,17 @@
             <div class="h-4 w-24 animate-pulse rounded bg-base-200"></div>
           </div>
         {:else if decryptFailed}
-          <span class="text-xs opacity-60">Encrypted message</span>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs opacity-60">Encrypted message</span>
+            {#if $pubkey && $signer}
+              <button
+                type="button"
+                class="btn btn-ghost btn-xs h-6 min-h-6 px-2 text-xs"
+                onclick={retryDecryption}>
+                Retry decryption
+              </button>
+            {/if}
+          </div>
         {:else}
           <Content showEntire event={displayEvent} />
         {/if}

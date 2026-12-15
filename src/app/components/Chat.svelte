@@ -27,6 +27,8 @@
   } from "@app/core/dm"
   import {hydratePubkeyProfiles} from "@app/core/community-state"
   import Danger from "@assets/icons/danger-triangle.svg?dataurl"
+  import AltArrowDown from "@assets/icons/alt-arrow-down.svg?dataurl"
+  import {fade} from "@lib/transition"
   import Icon from "@lib/components/Icon.svelte"
   import Link from "@lib/components/Link.svelte"
   import Spinner from "@lib/components/Spinner.svelte"
@@ -341,7 +343,19 @@
   let compose: ChatCompose | undefined = $state()
   let chatCompose: HTMLElement | undefined = $state()
   let dynamicPadding: HTMLElement | undefined = $state()
+  let scrollElement: Element | undefined = $state()
+  let showScrollButton = $state(false)
   let promptedInboxPubkey = $state("")
+
+  const onScroll = () => {
+    showScrollButton = Math.abs(scrollElement?.scrollTop || 0) > 1000
+  }
+
+  const scrollToBottom = () => {
+    returnToMessageId = undefined
+    if (hasNewerMessages) showLatestMessages()
+    scrollElement?.scrollTo({top: 0, behavior: "smooth"})
+  }
 
   const openInboxSetup = () => {
     if (!$pubkey) return
@@ -519,6 +533,7 @@
       pendingParentId = undefined
       visibleMessageCount = INITIAL_MESSAGE_COUNT
       messageWindowEnd = undefined
+      showScrollButton = false
     }
   })
 
@@ -646,7 +661,7 @@
   {/snippet}
 </PageBar>
 
-<PageContent class="flex flex-col-reverse gap-2 pt-4">
+<PageContent bind:element={scrollElement} onscroll={onScroll} class="flex flex-col-reverse gap-2 pt-4">
   <div bind:this={dynamicPadding}></div>
   {#if returnToMessageId || hasNewerMessages}
     <div class="mx-auto flex items-center gap-2">
@@ -770,3 +785,15 @@
     disabled={!canSend && failedDmPublishThunks.size === 0}
     disabledMessage={composeDisabledMessage} />
 </div>
+
+{#if showScrollButton}
+  <div in:fade class="chat__scroll-down">
+    <Button
+      class="btn btn-circle btn-neutral"
+      aria-label="Scroll to newest messages"
+      title="Newest messages"
+      onclick={scrollToBottom}>
+      <Icon icon={AltArrowDown} />
+    </Button>
+  </div>
+{/if}
