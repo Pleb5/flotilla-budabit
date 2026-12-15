@@ -212,7 +212,7 @@
       runtimeContext: getCommunityRuntimeContext(),
       ownerId: dockOwnerId,
       notifyClosed: notifyEmbeddedFrameClosed,
-      requestFreshTicket: room => postBridgeEvent("ui:embeddedFrameReady", {room}),
+      requestFreshTicket: (room, info) => postBridgeEvent("ui:embeddedFrameReady", {room, ...info}),
     })
     ownedCallKey = getCallKey(request.url)
   }

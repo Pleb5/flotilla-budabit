@@ -10,7 +10,8 @@
     handleDockedCallFrameReady,
     maybeRenewDockedCallListing,
     finishDockedCallEnded,
-    handleDockedCallEndResult,
+    handleDockedCallEndAck,
+    handleDockedCallRejoinRequired,
     parseDockedCallEndedMessage,
     retryDockedCallEnd,
     setListingFinalizeFailedHandler,
@@ -63,11 +64,14 @@
       if (!detail) return
       finishDockedCallEnded(detail)
       pushToast({message: "Call ended by moderator"})
-    } else if (event.data?.type === "budabit-community-call:endCallResult") {
-      if (handleDockedCallEndResult(event.data) === "confirmed") {
-        finishDockedCallEnded({})
-        pushToast({message: "Call ended by moderator"})
-      }
+    } else if (event.data?.type === "budabit-community-call:endCallAck") {
+      // Matched to the pending End by requestId; a refusal is shown in the dock.
+      const detail = handleDockedCallEndAck(event.data)
+      if (!detail) return
+      finishDockedCallEnded(detail)
+      pushToast({message: "Call ended by moderator"})
+    } else if (event.data?.type === "budabit-community-call:rejoinRequired") {
+      handleDockedCallRejoinRequired(event.data)
     } else if (event.data?.type === "budabit-community-call:left") {
       closeDockedCall("host")
     }
@@ -197,8 +201,9 @@
       <div
         class="flex flex-wrap items-center gap-2 bg-warning/20 px-3 py-1 text-xs text-warning-content"
         role="alert">
-        <span class="flex-1"
-          >The call server did not confirm the End. People may still be in it.</span>
+        <span class="flex-1">
+          {call.endError || "The call server did not confirm the End."} People may still be in the call.
+        </span>
         <button
           type="button"
           class="btn btn-warning btn-xs"

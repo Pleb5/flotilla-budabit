@@ -25,7 +25,15 @@ export const CALL_CONFIG_KEY = "active-call"
 export type DockedCallCloseReason = "user" | "host" | "ended_by_moderator"
 
 /** Optional details relayed to the widget with `ui:embeddedFrameClosed`. */
-export type DockedCallCloseDetail = {room?: string; endedBy?: string; message?: string}
+export type DockedCallCloseDetail = {
+  room?: string
+  startedAt?: number
+  endedAt?: number
+  endedBy?: string
+  endedByPubkey?: string
+  endedBySelf?: boolean
+  message?: string
+}
 
 /**
  * checking: asking other tabs whether they already hold this call;
@@ -55,13 +63,15 @@ export type DockedCall = {
   status: DockedCallStatus
   /** pending: End sent to the SFU; unconfirmed: no SFU confirmation (Retry/Leave). */
   endState?: "pending" | "unconfirmed"
+  /** User-facing reason for an unconfirmed End. */
+  endError?: string
 }
 
 type DockedCallOwner = {
   id: string
   notifyClosed: (reason: DockedCallCloseReason, detail?: DockedCallCloseDetail) => void
   /** Ask the owning widget for a fresh single-use ticket (`ui:embeddedFrameReady`). */
-  requestFreshTicket?: (room: string) => void
+  requestFreshTicket?: (room: string, info: {startedAt?: number; reason: string}) => void
 }
 
 export type OpenDockedCallOptions = {
@@ -74,7 +84,7 @@ export type OpenDockedCallOptions = {
   runtimeContext?: CommunityWidgetRuntimeContext
   ownerId: string
   notifyClosed: (reason: DockedCallCloseReason, detail?: DockedCallCloseDetail) => void
-  requestFreshTicket?: (room: string) => void
+  requestFreshTicket?: (room: string, info: {startedAt?: number; reason: string}) => void
 }
 
 export const dockedCall = writable<DockedCall | undefined>(undefined)
@@ -267,7 +277,7 @@ export const handleDockedCallFrameReady = (frameWindow: Window | null) => {
   const call = get(dockedCall)
   if (!call || frameLoadCount < 2 || freshTicketRequestedForLoad === frameLoadCount) return
   freshTicketRequestedForLoad = frameLoadCount
-  owner?.requestFreshTicket?.(call.room)
+  requestFreshTicketFromOwner(call, "reload")
 }
 
 export const closeDockedCall = (
@@ -356,6 +366,7 @@ export const openDockedCall = ({
   frameReady = false
   frameLoadCount = 0
   freshTicketRequestedForLoad = 0
+  lastFreshTicketRequestAt = 0
   pendingTicket = request.authTicket ? {value: request.authTicket, postedOnLoad: false} : undefined
   nextCallId += 1
   const id = `call-${Date.now()}-${nextCallId}`
@@ -395,29 +406,86 @@ export const closeDockedCallFromOwner = (ownerId: string) => {
 
 /**
  * The SFU is the single authority for ending the call for the people in it.
- * An End request is confirmed only by HiveTalk's `budabit-community-call:ended`
- * for the docked room (or, forward compatible, an `endCallResult` with ok).
- * Without confirmation the frame is never torn down: the dock shows
- * "End not confirmed" with Retry and Leave. Only pending/confirmed requests are
- * deduplicated; a failed or unconfirmed one can be retried.
+ * HiveTalk answers a parent `budabit-community-call:endCall {room, startedAt,
+ * requestId}` with `budabit-community-call:endCallAck {requestId, ok, room,
+ * startedAt?, reason?, ...}`, and announces `budabit-community-call:ended` once
+ * the SFU tore the room down. Either confirmation (ACK matched by requestId, or
+ * `ended` for the docked room) ends the dock; without one the frame is never torn
+ * down: the dock shows why the End was not confirmed, with Retry and Leave.
+ * Only pending/confirmed requests are deduplicated.
  */
-const END_CALL_CONFIRM_TIMEOUT_MS = 10_000
+const END_CALL_CONFIRM_TIMEOUT_MS = 9_500
 
-type EndRequestState = {callId: string; requestId: string; timer?: ReturnType<typeof setTimeout>}
+export type DockedCallEndResult =
+  | {
+      confirmed: true
+      room: string
+      startedAt?: number
+      endedAt?: number
+      endedBy?: string
+      message?: string
+    }
+  | {confirmed: false; reason: string; error: string}
+
+type EndRequestState = {
+  callId: string
+  requestId: string
+  timer?: ReturnType<typeof setTimeout>
+  waiters: Array<(result: DockedCallEndResult) => void>
+}
 
 let endRequest: EndRequestState | undefined
 let verifyingEndForId = ""
 let ownerRequestedClose = false
 
-function clearEndRequest() {
-  if (endRequest?.timer) clearTimeout(endRequest.timer)
+const END_ERROR_TEXT: Record<string, string> = {
+  not_moderator: "Only a verified moderator in this call can end it for everyone.",
+  room_mismatch: "The call server is running a different room than this call.",
+  room_not_found: "The call server no longer has this room. It may already have ended.",
+  not_connected: "Not connected to the call server. Check your connection and try again.",
+  untrusted_origin:
+    "The call server does not trust this BudaBit site to end calls. An admin must allow this site.",
+  cancelled: "Ending the call was cancelled in the call window.",
+  timeout: "The call server did not confirm the End in time.",
+  sfu_error: "The call server could not end the call.",
+  not_authorized: "Only the call widget that opened this call can end it.",
+  not_joined: "You must be in this call to end it for everyone.",
+}
+
+export const describeEndCallError = (reason: string, fallback = "") =>
+  END_ERROR_TEXT[reason] || fallback || "The call server did not confirm the End."
+
+const settleEndRequest = (result: DockedCallEndResult) => {
+  const request = endRequest
+  if (!request) return
+  if (request.timer) clearTimeout(request.timer)
   endRequest = undefined
+  for (const resolve of request.waiters) resolve(result)
+}
+
+function clearEndRequest() {
+  // Closing the dock while an End is pending: report it as not confirmed.
+  settleEndRequest({
+    confirmed: false,
+    reason: "cancelled",
+    error: describeEndCallError("cancelled"),
+  })
   verifyingEndForId = ""
   ownerRequestedClose = false
 }
 
+const failEndRequest = (callId: string, reason: string, error = "") => {
+  const text = describeEndCallError(reason, error)
+  settleEndRequest({confirmed: false, reason, error: text})
+  dockedCall.update(call =>
+    call && call.id === callId ? {...call, endState: "unconfirmed", endError: text} : call,
+  )
+}
+
 const setEndState = (callId: string, endState: DockedCall["endState"]) => {
-  dockedCall.update(call => (call && call.id === callId ? {...call, endState} : call))
+  dockedCall.update(call =>
+    call && call.id === callId ? {...call, endState, endError: undefined} : call,
+  )
 }
 
 const sameRoom = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
@@ -448,12 +516,19 @@ const isAuthorizedEndRequest = (call: DockedCall, request: DockedCallEndRequest)
   sameRoom(request.room, call.room) &&
   !(request.startedAt && call.startedAt && request.startedAt !== call.startedAt)
 
-const postEndCall = (call: DockedCall) => {
-  if (!callFrameWindow) return false
+const postEndCall = (call: DockedCall): Promise<DockedCallEndResult> => {
+  if (!callFrameWindow) {
+    return Promise.resolve({
+      confirmed: false,
+      reason: "not_connected",
+      error: describeEndCallError("not_connected"),
+    })
+  }
 
   const requestId = randomId()
   try {
-    // Strict target origin: only the docked HiveTalk origin can receive it.
+    // Strict target origin: only the docked HiveTalk origin can receive it. The
+    // room is required by HiveTalk for a silent (unconfirmed-dialog) End.
     callFrameWindow.postMessage(
       {
         type: "budabit-community-call:endCall",
@@ -464,33 +539,55 @@ const postEndCall = (call: DockedCall) => {
       call.origin,
     )
   } catch {
-    return false
+    return Promise.resolve({
+      confirmed: false,
+      reason: "not_connected",
+      error: describeEndCallError("not_connected"),
+    })
   }
 
   cancelListingRenewal()
-  if (endRequest?.timer) clearTimeout(endRequest.timer)
-  endRequest = {
-    callId: call.id,
-    requestId,
-    timer: setTimeout(() => {
-      if (endRequest?.requestId !== requestId) return
-      endRequest = undefined
-      // No confirmation: keep the media and let the moderator retry or leave.
-      setEndState(call.id, "unconfirmed")
-    }, END_CALL_CONFIRM_TIMEOUT_MS),
-  }
+  settleEndRequest({
+    confirmed: false,
+    reason: "cancelled",
+    error: describeEndCallError("cancelled"),
+  })
   setEndState(call.id, "pending")
-  return true
+
+  return new Promise(resolve => {
+    endRequest = {
+      callId: call.id,
+      requestId,
+      waiters: [resolve],
+      timer: setTimeout(() => {
+        // No confirmation: keep the media and let the moderator retry or leave.
+        if (endRequest?.requestId === requestId) failEndRequest(call.id, "timeout")
+      }, END_CALL_CONFIRM_TIMEOUT_MS),
+    }
+  })
 }
+
+const endNotAuthorized = (reason = "not_authorized"): DockedCallEndResult => ({
+  confirmed: false,
+  reason,
+  error: describeEndCallError(reason),
+})
 
 /**
  * A moderator ended the call from BudaBit. Ask the docked HiveTalk call to end
- * server-side for everyone; the dock closes only on the SFU's confirmation.
+ * server-side for everyone; resolves with the SFU's confirmation or the reason
+ * it was not confirmed. The dock closes only on confirmation.
  */
-export const endDockedCallOnServer = async (request: DockedCallEndRequest) => {
+export const endDockedCallOnServer = async (
+  request: DockedCallEndRequest,
+): Promise<DockedCallEndResult> => {
   const call = get(dockedCall)
-  if (!call || !callFrameWindow || !isAuthorizedEndRequest(call, request)) return false
-  if (endRequest?.callId === call.id) return true
+  if (!call || !callFrameWindow) return endNotAuthorized("not_joined")
+  if (!isAuthorizedEndRequest(call, request)) return endNotAuthorized()
+  if (endRequest?.callId === call.id) {
+    const pending = endRequest
+    return new Promise(resolve => pending.waiters.push(resolve))
+  }
 
   // Keep the frame while verifying, so the widget's own close cannot race it,
   // and stop listing renewal before anything else.
@@ -499,31 +596,52 @@ export const endDockedCallOnServer = async (request: DockedCallEndRequest) => {
   const verified = request.verifyModerator ? await request.verifyModerator() : true
   const current = get(dockedCall)
   if (verifyingEndForId === call.id) verifyingEndForId = ""
-  if (!current || current.id !== call.id) return false
-  if (endRequest?.callId === call.id) return true
-
-  if (!verified || !isAuthorizedEndRequest(current, request) || !postEndCall(current)) {
-    if (ownerRequestedClose && !endRequest) closeDockedCall("host", false)
-    return false
+  if (!current || current.id !== call.id) return endNotAuthorized("not_joined")
+  if (endRequest?.callId === call.id) {
+    const pending = endRequest
+    return new Promise(resolve => pending.waiters.push(resolve))
   }
 
-  return true
+  if (!verified || !isAuthorizedEndRequest(current, request)) {
+    if (ownerRequestedClose) closeDockedCall("host", false)
+    return endNotAuthorized(verified ? "not_authorized" : "not_moderator")
+  }
+
+  return postEndCall(current)
 }
 
 /** Retry an unconfirmed End from the dock (the viewer must still moderate). */
 export const retryDockedCallEnd = async () => {
   const call = get(dockedCall)
   const runtime = runtimeContext
-  if (!call || call.endState !== "unconfirmed" || endRequest || !runtime) return false
+  if (!call || call.endState !== "unconfirmed" || endRequest || !runtime) return
 
   const verified = await canExtensionViewerModerateCommunity(makeDockExtension(call, runtime))
   const current = get(dockedCall)
-  if (!verified || !current || current.id !== call.id || endRequest) return false
+  if (!current || current.id !== call.id || endRequest) return
+  if (!verified) {
+    failEndRequest(call.id, "not_moderator")
+    return
+  }
 
-  return postEndCall(current)
+  void postEndCall(current)
 }
 
-export type DockedCallEndedMessage = {room?: string; endedBy?: string; message?: string}
+export type DockedCallEndedMessage = {
+  room?: string
+  startedAt?: number
+  endedAt?: number
+  endedBy?: string
+  endedByPubkey?: string
+  endedBySelf?: boolean
+  message?: string
+}
+
+const readPositiveInteger = (value: unknown) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined
+
+const readText = (value: unknown) =>
+  typeof value === "string" && value.trim() ? value.trim() : undefined
 
 /** HiveTalk reported `budabit-community-call:ended` for the docked room. */
 export const parseDockedCallEndedMessage = (data: unknown): DockedCallEndedMessage | undefined => {
@@ -531,33 +649,98 @@ export const parseDockedCallEndedMessage = (data: unknown): DockedCallEndedMessa
   if (!call || !data || typeof data !== "object") return undefined
   const message = data as Record<string, unknown>
   if (message.type !== "budabit-community-call:ended") return undefined
+  if (message.confirmedBySfu === false) return undefined
+  if (typeof message.room === "string" && message.room && !sameRoom(message.room, call.room)) {
+    return undefined
+  }
+  const startedAt = readPositiveInteger(message.startedAt)
+  if (startedAt && call.startedAt && startedAt !== call.startedAt) return undefined
+
+  const endedBySelf =
+    typeof message.initiatedBySelf === "boolean"
+      ? message.initiatedBySelf
+      : typeof message.endedBySelf === "boolean"
+        ? message.endedBySelf
+        : undefined
+
+  return {
+    room: call.room,
+    ...(startedAt || call.startedAt ? {startedAt: startedAt || call.startedAt} : {}),
+    ...(readPositiveInteger(message.endedAt)
+      ? {endedAt: readPositiveInteger(message.endedAt)}
+      : {}),
+    ...(readText(message.endedBy) ? {endedBy: readText(message.endedBy)} : {}),
+    ...(readText(message.endedByPubkey) ? {endedByPubkey: readText(message.endedByPubkey)} : {}),
+    ...(endedBySelf !== undefined ? {endedBySelf} : {}),
+    ...(readText(message.message) ? {message: readText(message.message)} : {}),
+  }
+}
+
+/**
+ * HiveTalk's `budabit-community-call:endCallAck`, matched to the pending request
+ * by requestId (when present) and to the docked room. Returns the confirmed
+ * detail, or undefined (ignored, or a refusal now shown in the dock).
+ */
+export const handleDockedCallEndAck = (data: unknown): DockedCallEndedMessage | undefined => {
+  const call = get(dockedCall)
+  if (!call || !data || typeof data !== "object") return undefined
+  const message = data as Record<string, unknown>
+  if (message.type !== "budabit-community-call:endCallAck") return undefined
+  if (!endRequest || endRequest.callId !== call.id) return undefined
+  if (typeof message.requestId === "string" && message.requestId !== endRequest.requestId) {
+    return undefined
+  }
   if (typeof message.room === "string" && message.room && !sameRoom(message.room, call.room)) {
     return undefined
   }
 
+  if (message.ok !== true) {
+    failEndRequest(call.id, readText(message.reason) || "sfu_error", readText(message.error))
+    return undefined
+  }
+
+  const startedAt = readPositiveInteger(message.startedAt) || call.startedAt
   return {
-    ...(typeof message.room === "string" && message.room ? {room: message.room} : {}),
-    ...(typeof message.endedBy === "string" && message.endedBy ? {endedBy: message.endedBy} : {}),
-    ...(typeof message.message === "string" && message.message ? {message: message.message} : {}),
+    room: call.room,
+    ...(startedAt ? {startedAt} : {}),
+    ...(readPositiveInteger(message.endedAt)
+      ? {endedAt: readPositiveInteger(message.endedAt)}
+      : {}),
+    ...(readText(message.endedBy) ? {endedBy: readText(message.endedBy)} : {}),
+    endedBySelf: true,
+    ...(readText(message.message) ? {message: readText(message.message)} : {}),
   }
 }
 
-/** Forward compatible SFU acknowledgement: `budabit-community-call:endCallResult`. */
-export const handleDockedCallEndResult = (data: unknown) => {
-  const call = get(dockedCall)
-  if (!call || !data || typeof data !== "object") return "ignored" as const
-  const message = data as Record<string, unknown>
-  if (message.type !== "budabit-community-call:endCallResult") return "ignored" as const
-  if (!endRequest || endRequest.callId !== call.id) return "ignored" as const
-  if (typeof message.requestId === "string" && message.requestId !== endRequest.requestId) {
-    return "ignored" as const
-  }
-  if (message.ok === true) return "confirmed" as const
+let lastFreshTicketRequestAt = 0
+const FRESH_TICKET_REQUEST_DEDUPE_MS = 5_000
 
-  clearTimeout(endRequest.timer)
-  endRequest = undefined
-  setEndState(call.id, "unconfirmed")
-  return "failed" as const
+const requestFreshTicketFromOwner = (call: DockedCall, reason: string) => {
+  const now = Date.now()
+  if (pendingTicket || now - lastFreshTicketRequestAt < FRESH_TICKET_REQUEST_DEDUPE_MS) return
+  lastFreshTicketRequestAt = now
+  owner?.requestFreshTicket?.(call.room, {
+    ...(call.startedAt ? {startedAt: call.startedAt} : {}),
+    reason,
+  })
+}
+
+/**
+ * HiveTalk's `budabit-community-call:rejoinRequired`: a non-recovered full
+ * rejoin needs a fresh single-use ticket. Ask the surviving owner through the
+ * same `ui:embeddedFrameReady` path (never for anonymous sessions).
+ */
+export const handleDockedCallRejoinRequired = (data: unknown) => {
+  const call = get(dockedCall)
+  if (!call || !data || typeof data !== "object") return
+  const message = data as Record<string, unknown>
+  if (message.type !== "budabit-community-call:rejoinRequired") return
+  if (typeof message.room === "string" && message.room && !sameRoom(message.room, call.room)) {
+    return
+  }
+  if (message.hadVerifiedIdentity === false) return
+
+  requestFreshTicketFromOwner(call, readText(message.reason) || "rejoin_required")
 }
 
 /**
@@ -570,6 +753,16 @@ export const finishDockedCallEnded = (detail: DockedCallEndedMessage) => {
   const call = get(dockedCall)
   if (!call) return
 
+  if (endRequest?.callId === call.id) {
+    settleEndRequest({
+      confirmed: true,
+      room: call.room,
+      ...(detail.startedAt ? {startedAt: detail.startedAt} : {}),
+      ...(detail.endedAt ? {endedAt: detail.endedAt} : {}),
+      ...(detail.endedBy ? {endedBy: detail.endedBy} : {}),
+      ...(detail.message ? {message: detail.message} : {}),
+    })
+  }
   const runtime = runtimeContext
   closeDockedCall("ended_by_moderator", true, {room: call.room, ...detail})
   if (runtime && call.startedAt) void finalizeEndedListing(call, runtime)

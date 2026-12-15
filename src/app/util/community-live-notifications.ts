@@ -253,6 +253,7 @@ export const buildHivetalkNotificationJoinUrl = (
 ) => {
   const url = new URL("/join", normalizeHivetalkBase(call.hivetalkBase))
   url.searchParams.set("room", call.room)
+  url.searchParams.set("startedAt", String(call.startedAt))
   url.searchParams.set("roomPassword", call.roomPassword || "0")
   const cleanName = viewerName.trim().slice(0, 56)
   if (cleanName) url.searchParams.set("name", cleanName)
