@@ -2,6 +2,7 @@
   import {goto} from "$app/navigation"
   import * as nip19 from "nostr-tools/nip19"
   import {pubkey} from "@welshman/app"
+  import type {TrustedEvent} from "@welshman/util"
   import Copy from "@assets/icons/copy.svg?dataurl"
   import AltArrowLeft from "@assets/icons/alt-arrow-left.svg?dataurl"
   import Letter from "@assets/icons/letter-opened.svg?dataurl"
@@ -18,22 +19,25 @@
   import ProfileCircle from "@app/components/ProfileCircle.svelte"
   import ProfileName from "@app/components/ProfileName.svelte"
   import QRCode from "@app/components/QRCode.svelte"
-  import {type CommunityDefinition} from "@app/core/community"
+  import {parseAddressRef, type CommunityDefinition} from "@app/core/community"
   import {grantCommunitySectionMemberDirectly} from "@app/core/community-direct-grant"
   import {
     getDefaultInviteSectionName,
     makeCommunityInviteUrl,
   } from "@app/core/community-invite"
   import {getGrantCapability} from "@app/core/community-permissions"
+  import {getCommunityScopedPublishRelays} from "@app/core/community-relays"
+  import {isCommunityAdmin} from "@app/core/community-reports"
   import {
     activeCommunityDescriptor,
     activeCommunityProfileListEvents,
     activeCommunityReportState,
     activeExactCommunityDefinition,
-    activeUserCommunityProfileListEvents,
     activeUserCommunityRefs,
     communityMemberReportStates,
     hydratePubkeyProfiles,
+    loadCommunityEventsWithStatus,
+    makeCommunityProfileListFilters,
   } from "@app/core/community-state"
   import {sendDirectMessage} from "@app/core/dm-send"
   import {closeTopModal} from "@app/util/modal"
@@ -111,21 +115,116 @@
     }
   })
 
+  type AuthorityLoadState = "loading" | "ready" | "unavailable"
+
+  let nonActiveAuthorityAddress = $state("")
+  let nonActiveAuthorityState = $state<AuthorityLoadState>("loading")
+  let nonActiveAuthorityError = $state("")
+  let nonActiveProfileListEvents = $state<TrustedEvent[]>([])
+  let nonActiveAuthorityRefreshTick = $state(0)
+
   const isCurrentActiveCommunity = $derived(
     Boolean(
       activeDefinition &&
       $activeExactCommunityDefinition?.pointer.address === activeDefinition.pointer.address,
     ),
   )
-  const currentCommunityAuthorityReady = $derived(
-    Boolean(
-      activeDefinition &&
-      $activeCommunityDescriptor?.community.address === activeDefinition.pointer.address &&
-      $activeCommunityDescriptor.authorityReadiness.state === "ready",
-    ),
+  const currentCommunityAuthorityState = $derived<AuthorityLoadState>(
+    activeDefinition &&
+      $activeCommunityDescriptor?.community.address === activeDefinition.pointer.address
+      ? $activeCommunityDescriptor.authorityReadiness.state
+      : "loading",
   )
+
+  $effect(() => {
+    const current = activeDefinition
+    const viewer = $pubkey
+    const active = isCurrentActiveCommunity
+    void nonActiveAuthorityRefreshTick
+
+    if (!current || !viewer || active) {
+      nonActiveAuthorityAddress = ""
+      nonActiveAuthorityState = "loading"
+      nonActiveAuthorityError = ""
+      nonActiveProfileListEvents = []
+      return
+    }
+
+    const address = current.pointer.address
+    const relays = getCommunityScopedPublishRelays(current)
+    const filters = makeCommunityProfileListFilters(current)
+    const controller = new AbortController()
+
+    nonActiveAuthorityAddress = address
+    nonActiveAuthorityState = "loading"
+    nonActiveAuthorityError = ""
+    nonActiveProfileListEvents = []
+
+    if (filters.length === 0) {
+      nonActiveAuthorityState = "ready"
+      return () => controller.abort()
+    }
+
+    if (relays.length === 0) {
+      nonActiveAuthorityState = "unavailable"
+      nonActiveAuthorityError = "Community definition must declare at least one relay."
+      return () => controller.abort()
+    }
+
+    void loadCommunityEventsWithStatus(relays, filters, {
+      authenticate: true,
+      settle: "all",
+      signal: controller.signal,
+    })
+      .then(result => {
+        if (controller.signal.aborted) return
+
+        const primaryRelay = relays[0]
+        const primaryComplete =
+          result.complete ||
+          (Boolean(primaryRelay) &&
+            !result.failedRelays.includes(primaryRelay) &&
+            !result.timedOutRelays.includes(primaryRelay) &&
+            result.outcomes?.[primaryRelay] === "complete")
+
+        nonActiveProfileListEvents = result.events
+        if (primaryComplete) {
+          nonActiveAuthorityState = "ready"
+        } else {
+          nonActiveAuthorityState = "unavailable"
+          nonActiveAuthorityError =
+            "Could not load this community's membership lists from its primary relay."
+        }
+      })
+      .catch(error => {
+        if (controller.signal.aborted) return
+        nonActiveAuthorityState = "unavailable"
+        nonActiveAuthorityError =
+          error instanceof Error
+            ? error.message
+            : "Could not load this community's membership lists."
+      })
+
+    return () => controller.abort()
+  })
+
+  const selectedCommunityAuthorityState = $derived<AuthorityLoadState>(
+    !activeDefinition
+      ? "loading"
+      : isCurrentActiveCommunity
+        ? currentCommunityAuthorityState
+        : nonActiveAuthorityAddress === activeDefinition.pointer.address
+          ? nonActiveAuthorityState
+          : "loading",
+  )
+  const selectedCommunityAuthorityReady = $derived(selectedCommunityAuthorityState === "ready")
+
   const effectiveProfileListEvents = $derived(
-    isCurrentActiveCommunity ? $activeCommunityProfileListEvents : $activeUserCommunityProfileListEvents,
+    isCurrentActiveCommunity
+      ? $activeCommunityProfileListEvents
+      : nonActiveAuthorityAddress === activeDefinition?.pointer.address
+        ? nonActiveProfileListEvents
+        : [],
   )
   const effectiveReportState = $derived(
     activeDefinition
@@ -135,11 +234,20 @@
       : undefined,
   )
 
+  const mayHaveGrantAuthority = $derived.by(() => {
+    if (!$pubkey || !activeDefinition || !selectedSectionName) return false
+    const viewer = normalizePubkey($pubkey)
+    if (!viewer) return false
+    if (isCommunityAdmin(activeDefinition, viewer)) return true
+
+    const section = activeDefinition.sections.find(item => item.name === selectedSectionName)
+    return Boolean(
+      section?.profileLists.some(ref => parseAddressRef(ref.address)?.pubkey === viewer),
+    )
+  })
+
   const grantCapability = $derived(
-    $pubkey &&
-      activeDefinition &&
-      selectedSectionName &&
-      (!isCurrentActiveCommunity || currentCommunityAuthorityReady)
+    $pubkey && activeDefinition && selectedSectionName && selectedCommunityAuthorityReady
       ? getGrantCapability({
           definition: activeDefinition,
           userPubkey: $pubkey,
@@ -149,7 +257,7 @@
         })
       : {canManageList: false, canGrant: false},
   )
-  const canAddDirectly = $derived(grantCapability.canGrant)
+  const canAddDirectly = $derived(selectedCommunityAuthorityReady && grantCapability.canGrant)
 
   const inviteUrl = $derived(
     activeDefinition
@@ -337,7 +445,36 @@
       </div>
     {/if}
 
-    {#if canAddDirectly}
+    {#if !selectedCommunityAuthorityReady && mayHaveGrantAuthority}
+      <Divider>Moderator actions</Divider>
+      {#if selectedCommunityAuthorityState === "loading"}
+        <div
+          class="flex items-center gap-2 rounded-box border border-base-300 bg-base-200/50 p-3 text-xs opacity-80"
+          data-testid="invite-direct-grant-loading">
+          <Spinner loading={true}>Loading membership lists before enabling direct add...</Spinner>
+        </div>
+      {:else}
+        <div
+          class="flex flex-col gap-2 rounded-box border border-warning/40 bg-warning/10 p-3 text-xs"
+          role="alert"
+          data-testid="invite-direct-grant-unavailable">
+          <p class="font-medium">Direct add is unavailable until membership lists load.</p>
+          <p class="opacity-80">
+            {nonActiveAuthorityError ||
+              "Could not verify the current membership list from the primary community relay."}
+          </p>
+          {#if !isCurrentActiveCommunity}
+            <div>
+              <Button
+                class="btn btn-neutral btn-xs"
+                onclick={() => (nonActiveAuthorityRefreshTick += 1)}>
+                Retry
+              </Button>
+            </div>
+          {/if}
+        </div>
+      {/if}
+    {:else if canAddDirectly}
       <Divider>Moderator actions</Divider>
       <form
         class="flex flex-col gap-3 rounded-box border border-primary/30 bg-primary/5 p-4"
