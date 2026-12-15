@@ -54,7 +54,7 @@
   }
 
   .markdown :global(.markdown-code-copy-btn) {
-    @apply btn btn-ghost btn-xs absolute right-2 top-2 h-6 min-h-6 rounded border border-base-content/15 bg-base-200/80 px-2 text-[11px] font-medium text-base-content/80 opacity-85 transition-opacity hover:bg-base-200 hover:text-base-content hover:opacity-100 focus-visible:opacity-100;
+    @apply absolute right-2 top-2 h-6 min-h-6 rounded border border-base-content/15 bg-base-200/80 px-2 text-[11px] font-medium text-base-content/80 opacity-85 transition-opacity hover:bg-base-200 hover:text-base-content hover:opacity-100 focus-visible:opacity-100;
   }
 
   @media (hover: hover) {
@@ -411,7 +411,7 @@
 
       const button = document.createElement("button")
       button.type = "button"
-      button.className = "markdown-code-copy-btn"
+      button.className = "markdown-code-copy-btn btn btn-ghost btn-xs"
       button.textContent = "Copy"
       button.title = "Copy code"
       button.setAttribute("aria-label", "Copy code")

@@ -231,6 +231,8 @@
 </script>
 
 <div
+  role="region"
+  aria-label="Description editor"
   class="repo-rich-description-editor transition-colors {compact
     ? 'repo-rich-description-editor--compact'
     : ''} {isDraggingFiles ? 'rounded-box bg-primary/5 ring-2 ring-primary/60' : ''}"
