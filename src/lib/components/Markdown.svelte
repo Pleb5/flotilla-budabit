@@ -49,8 +49,23 @@
   }
 
   .markdown :global(pre) {
-    @apply my-4 overflow-x-auto rounded-lg border border-base-300 bg-base-300/50 p-4;
+    @apply relative my-4 overflow-x-auto rounded-lg border border-base-300 bg-base-300/50 p-4 pr-16;
     box-shadow: inset 0 2px 4px 0 rgb(0 0 0 / 0.05);
+  }
+
+  .markdown :global(.markdown-code-copy-btn) {
+    @apply btn btn-ghost btn-xs absolute right-2 top-2 h-6 min-h-6 rounded border border-base-content/15 bg-base-200/80 px-2 text-[11px] font-medium text-base-content/80 opacity-85 transition-opacity hover:bg-base-200 hover:text-base-content hover:opacity-100 focus-visible:opacity-100;
+  }
+
+  @media (hover: hover) {
+    .markdown :global(.markdown-code-copy-btn) {
+      @apply opacity-0;
+    }
+
+    .markdown :global(pre:hover .markdown-code-copy-btn),
+    .markdown :global(pre:focus-within .markdown-code-copy-btn) {
+      @apply opacity-100;
+    }
   }
 
   .markdown :global(pre code) {
@@ -240,6 +255,7 @@
   } from "./markdown/markdownComponentMounter.js"
   import BlossomAttachmentList from "@app/components/BlossomAttachmentList.svelte"
   import {getEventAttachments, stripAttachmentUrlLines} from "@app/util/attachments"
+  import {clip} from "@app/util/toast"
 
   interface Props {
     content?: string
@@ -383,6 +399,41 @@
 
   let lastMountKey = ""
 
+  const enhanceCodeBlockCopyButtons = (container: HTMLElement) => {
+    const timers: Array<ReturnType<typeof setTimeout>> = []
+    const pres = container.querySelectorAll("pre")
+
+    for (const pre of pres) {
+      if (pre.querySelector(".markdown-code-copy-btn")) continue
+      const codeEl = pre.querySelector("code")
+      const codeText = (codeEl?.textContent ?? pre.textContent ?? "").trim()
+      if (!codeText) continue
+
+      const button = document.createElement("button")
+      button.type = "button"
+      button.className = "markdown-code-copy-btn"
+      button.textContent = "Copy"
+      button.title = "Copy code"
+      button.setAttribute("aria-label", "Copy code")
+      button.addEventListener("click", event => {
+        event.stopPropagation()
+        clip(codeText, "Code copied to clipboard")
+        button.textContent = "Copied"
+        button.setAttribute("aria-label", "Code copied")
+        const timer = setTimeout(() => {
+          button.textContent = "Copy"
+          button.setAttribute("aria-label", "Copy code")
+        }, 1500)
+        timers.push(timer)
+      })
+      pre.appendChild(button)
+    }
+
+    return () => {
+      for (const timer of timers) clearTimeout(timer)
+    }
+  }
+
   $effect(() => {
     const currentContainer = containerElement
     const currentSanitizedContent = sanitizedContent
@@ -400,8 +451,10 @@
     cleanupMountedComponents(mountedComponents)
     mountedComponents = []
 
+    let cleanupCopyButtons: (() => void) | undefined
+
     // Defer mounting to next tick to ensure DOM is ready
-    setTimeout(() => {
+    const mountTimer = setTimeout(() => {
       // Guard: Check container still exists and content hasn't changed
       if (!currentContainer || sanitizedContent !== currentSanitizedContent) {
         return
@@ -415,10 +468,13 @@
         hideMediaAtDepth,
         communitySectionName,
       })
+      cleanupCopyButtons = enhanceCodeBlockCopyButtons(currentContainer)
     }, 0)
 
     // Cleanup on unmount
     return () => {
+      clearTimeout(mountTimer)
+      cleanupCopyButtons?.()
       cleanupMountedComponents(mountedComponents)
     }
   })
