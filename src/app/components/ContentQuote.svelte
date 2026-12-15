@@ -792,7 +792,12 @@
     : "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/20"}
   {@const contentPreview = getContentPreview($quote)}
   {@const isTruncated = isContentTruncated($quote)}
-  {@const highlightLanguage = filePath ? getHighlightLanguageForPath(filePath) : "plaintext"}
+  {@const description = getTagValue($quote, "description")}
+  {@const declaredLanguage = getTagValue($quote, "l")}
+  {@const highlightLanguage =
+    filePath || declaredLanguage
+      ? getHighlightLanguageForPath(filePath || "", declaredLanguage || undefined)
+      : "plaintext"}
   <div class="my-2 block w-full max-w-full text-left">
     <div class="rounded-lg border bg-card p-3 shadow-sm">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -806,6 +811,9 @@
                 {kindLabel}
               </span>
             </div>
+            {#if description}
+              <p class="mt-1 text-sm text-muted-foreground">{description}</p>
+            {/if}
             <div
               class="mt-1 flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
               {#if displayRepo}

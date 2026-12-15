@@ -1,5 +1,4 @@
 export enum NostrGitKind {
-  CodeSnippet = 1337,
   Issue = 1621,
   PullRequest = 1618,
   PullRequestUpdate = 1619,

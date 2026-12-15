@@ -47,6 +47,8 @@
   const filePath = $derived.by(
     () => getTagValue("file") || getTagValue("path") || getTagValue("f")
   );
+  const description = $derived.by(() => getTagValue("description"));
+  const declaredLanguage = $derived.by(() => getTagValue("l"));
   const prId = $derived.by(() => getTagValue("e"));
   const lineStart = $derived.by(() => {
     const tag = getTag("lines");
@@ -179,7 +181,11 @@
   const highlightCode = (content: string, language: string): string =>
     highlightCodeSnippet(content, language);
 
-  const language = $derived(filePath ? getHighlightLanguageForPath(filePath) : "plaintext");
+  const language = $derived(
+    filePath || declaredLanguage
+      ? getHighlightLanguageForPath(filePath || "", declaredLanguage || undefined)
+      : "plaintext"
+  );
   type DiffLine = { type: "+" | "-" | " "; content: string; lineNum: number | null };
 
   const parseDiffLines = (text: string, startLine: number | null): DiffLine[] => {
@@ -360,6 +366,9 @@
                     {kindLabel}
                   </span>
                 </div>
+                {#if description}
+                  <p class="mt-1 text-sm text-muted-foreground">{description}</p>
+                {/if}
                 <div
                   class="mt-1 flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground"
                 >

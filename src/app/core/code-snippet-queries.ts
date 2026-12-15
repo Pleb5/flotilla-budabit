@@ -28,6 +28,7 @@ export const makeMyCodeSnippetsFilter = (
   authorPubkey: string,
   limit = MY_SNIPPETS_QUERY_LIMIT,
 ): Filter => ({
+  // Read-only NIP-C0 (kind 1337) query; BudaBit never creates kind 1337.
   kinds: [CODE_SNIPPET_KIND],
   authors: [authorPubkey],
   limit,
@@ -37,6 +38,7 @@ export const makeMyPermalinksFilter = (
   authorPubkey: string,
   limit = MY_SNIPPETS_QUERY_LIMIT,
 ): Filter => ({
+  // Canonical BudaBit code snippet / permalink (kind 1623) query.
   kinds: [GIT_PERMALINK_KIND],
   authors: [authorPubkey],
   limit,
@@ -74,10 +76,9 @@ export const loadMySnippetsBounded = async ({
   const normalizedRelays = normalizeRelays(relays)
   if (!pubkey || normalizedRelays.length === 0) return []
 
-  const filters: Filter[] = [makeMyCodeSnippetsFilter(pubkey, limit)]
-  if (includePermalinks) {
-    filters.push(makeMyPermalinksFilter(pubkey, limit))
-  }
+  const filters: Filter[] = includePermalinks
+    ? [makeMyPermalinksFilter(pubkey, limit), makeMyCodeSnippetsFilter(pubkey, limit)]
+    : [makeMyCodeSnippetsFilter(pubkey, limit)]
 
   return welshmanLoad({
     relays: normalizedRelays,

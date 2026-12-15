@@ -30,7 +30,7 @@ import {
   selectCurrentAddressableEvent,
   selectCurrentTargetedPublicationEvents,
 } from "@app/core/community"
-import {CODE_SNIPPET_KIND, GIT_PERMALINK_KIND, SMART_WIDGET_KIND} from "@app/core/community-feeds"
+import {GIT_PERMALINK_KIND, SMART_WIDGET_KIND} from "@app/core/community-feeds"
 import {
   parseLegacyTargetedPublication,
   selectCurrentLegacyTargetedPublicationEvents,
@@ -97,7 +97,6 @@ export const COMMUNITY_WRITE_TARGETS = {
   goal: {sectionName: COMMUNITY_SECTION_GOALS, kind: 9041},
   repository: {sectionName: COMMUNITY_SECTION_REPO_CURATOR, kind: GIT_REPO_ANNOUNCEMENT},
   permalink: {sectionName: COMMUNITY_SECTION_REPO_CURATOR, kind: GIT_PERMALINK_KIND},
-  snippet: {sectionName: COMMUNITY_SECTION_REPO_CURATOR, kind: CODE_SNIPPET_KIND},
   widget: {sectionName: COMMUNITY_SECTION_WIDGETS, kind: SMART_WIDGET_KIND},
 } satisfies Record<string, CommunityWriteTarget>
 
@@ -135,24 +134,12 @@ const sectionSupportsKind = (
 ) => {
   const normalizedSubtype = normalizeCommunitySectionSubtype(subtype)
 
-  const exactMatch = Boolean(
+  return Boolean(
     section?.kinds.some(
       item =>
         item.kind === kind && normalizeCommunitySectionSubtype(item.subtype) === normalizedSubtype,
     ),
   )
-  if (exactMatch) return true
-
-  // Existing live communities authorize Code-curator via kind 1623 before adopting kind 1337.
-  if (kind === CODE_SNIPPET_KIND && !normalizedSubtype) {
-    return Boolean(
-      section?.kinds.some(
-        item => item.kind === GIT_PERMALINK_KIND && !normalizeCommunitySectionSubtype(item.subtype),
-      ),
-    )
-  }
-
-  return false
 }
 
 const findCommunitySection = (definition: CommunityDefinition, name: string) => {

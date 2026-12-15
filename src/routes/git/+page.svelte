@@ -166,6 +166,7 @@
     loadMySnippetsBounded,
     snippetMatchesSearchQuery,
   } from "@app/core/code-snippet-queries"
+  import {isDiffPermalink} from "@app/util/code-snippets"
   import {fetchRelayEventsWithTimeout} from "@app/util/fetch-relay-events"
   import AddCircle from "@assets/icons/add-circle.svg?dataurl"
   import Git from "@assets/icons/git.svg?dataurl"
@@ -985,12 +986,7 @@
     getSelectedCommunityTargetWriterPubkeys(COMMUNITY_WRITE_TARGETS.reaction),
   )
   const selectedCommunitySnippetWriterPubkeys = $derived.by(() =>
-    Array.from(
-      new Set([
-        ...getSelectedCommunityTargetWriterPubkeys(COMMUNITY_WRITE_TARGETS.snippet),
-        ...getSelectedCommunityTargetWriterPubkeys(COMMUNITY_WRITE_TARGETS.permalink),
-      ]),
-    ),
+    getSelectedCommunityTargetWriterPubkeys(COMMUNITY_WRITE_TARGETS.permalink),
   )
 
   let selectedCommunityAuthorityLoadKey = ""
@@ -1421,7 +1417,7 @@
       ? [
           makeCommunityTargetingFilter(
             selectedCommunityPointer.communityId,
-            [CODE_SNIPPET_KIND, GIT_PERMALINK_KIND],
+            [GIT_PERMALINK_KIND, CODE_SNIPPET_KIND],
             {limit: COMMUNITY_SNIPPETS_QUERY_LIMIT},
           ),
         ]
@@ -1455,7 +1451,7 @@
             : [],
           events: $communitySnippetTargetEvents as TrustedEvent[],
           reportState: selectedCommunityReportState,
-          kinds: [CODE_SNIPPET_KIND, GIT_PERMALINK_KIND],
+          kinds: [GIT_PERMALINK_KIND, CODE_SNIPPET_KIND],
         })
       : [],
   )
@@ -1493,7 +1489,7 @@
       ? makeCommunityContentFilterPlan(
           [
             {
-              kinds: [CODE_SNIPPET_KIND, GIT_PERMALINK_KIND],
+              kinds: [GIT_PERMALINK_KIND, CODE_SNIPPET_KIND],
               "#h": [selectedCommunityDefinition.communityId],
               limit: COMMUNITY_SNIPPETS_QUERY_LIMIT,
             },
@@ -4450,13 +4446,13 @@
           {:else if snippetScopeFilter === "community"}
             No community snippets found yet.
           {:else}
-            No snippets yet. Select lines in any code file to create a NIP-C0 snippet or permalink.
+            No snippets yet. Select lines in any code file to create a snippet.
           {/if}
         </p>
       {:else}
         <div class="flex min-w-0 flex-col gap-3">
           {#each filteredSnippetEntries as entry (entry.event.id)}
-            {#if entry.event.kind === CODE_SNIPPET_KIND}
+            {#if entry.event.kind === CODE_SNIPPET_KIND || !isDiffPermalink(entry.event)}
               <CodeSnippetCard
                 event={entry.event}
                 relays={getSnippetShareRelays(entry.event)}

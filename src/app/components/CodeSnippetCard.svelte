@@ -15,7 +15,7 @@
   import {pushModal} from "@app/util/modal"
   import {pushToast} from "@app/util/toast"
   import {makeEventShareEntityForEvent} from "@app/util/event-share"
-  import {parseCodeSnippetMeta} from "@app/util/code-snippets"
+  import {isReadOnlyCodeSnippet, parseCodeSnippetMeta} from "@app/util/code-snippets"
 
   const {
     event,
@@ -32,6 +32,7 @@
   let copyTimer: ReturnType<typeof setTimeout> | null = null
 
   const meta = $derived(parseCodeSnippetMeta(event))
+  const isReadOnlyNipC0 = $derived(isReadOnlyCodeSnippet(event))
   const language = $derived(
     getHighlightLanguageForPath(
       meta.filePath || (meta.extension ? `snippet.${meta.extension}` : meta.name),
@@ -136,10 +137,18 @@
             <h3 class="truncate text-base font-semibold leading-tight" title={meta.name}>
               {meta.name}
             </h3>
-            <span
-              class="inline-flex items-center rounded-full border border-emerald-500/25 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
-              Snippet
-            </span>
+            {#if isReadOnlyNipC0}
+              <span
+                class="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-amber-700 dark:text-amber-300"
+                data-testid="nip-c0-readonly-badge">
+                NIP-C0 (read-only)
+              </span>
+            {:else}
+              <span
+                class="inline-flex items-center rounded-full border border-emerald-500/25 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                Snippet
+              </span>
+            {/if}
             {#each labels as label (label)}
               <span
                 class={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
@@ -184,8 +193,8 @@
           class="btn btn-outline btn-sm btn-square shrink-0"
           onclick={copyShareLink}
           disabled={!shareLink}
-          aria-label="Share snippet"
-          title="Share snippet">
+          aria-label="Copy link"
+          title="Copy link">
           <Icon icon={ShareCircle} size={4} />
         </Button>
         <Button class="btn btn-outline btn-sm shrink-0 gap-1" onclick={openViewer}>

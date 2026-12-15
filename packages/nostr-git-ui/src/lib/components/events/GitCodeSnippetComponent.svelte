@@ -190,9 +190,10 @@
               {snippetName}
             </h3>
             <span
-              class="inline-flex items-center rounded-full border border-emerald-500/25 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300"
+              class="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-amber-700 dark:text-amber-300"
+              data-testid="nip-c0-readonly-badge"
             >
-              Snippet
+              NIP-C0 (read-only)
             </span>
             {#if language && language !== "plaintext"}
               <span
@@ -230,8 +231,8 @@
           class="w-9 shrink-0 p-0"
           onclick={(evt) => copyShareLink(evt)}
           disabled={!shareLink}
-          aria-label="Share"
-          title={shareState === "copied" ? "Copied" : "Share"}
+          aria-label="Copy link"
+          title={shareState === "copied" ? "Copied" : "Copy link"}
         >
           <ShareIcon />
         </Button>

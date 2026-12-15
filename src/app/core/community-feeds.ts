@@ -21,6 +21,7 @@ import {
 import {GIT_REPO_ANNOUNCEMENT} from "@nostr-git/core/events"
 
 export const GIT_PERMALINK_KIND = 1623
+// Read-only NIP-C0 kind; BudaBit never creates kind 1337 events.
 export const CODE_SNIPPET_KIND = 1337
 export const SMART_WIDGET_KIND = 30033
 
@@ -30,7 +31,6 @@ export const COMMUNITY_TARGETABLE_KINDS = [
   EVENT_TIME,
   ZAP_GOAL,
   GIT_PERMALINK_KIND,
-  CODE_SNIPPET_KIND,
   SMART_WIDGET_KIND,
 ] as const
 
