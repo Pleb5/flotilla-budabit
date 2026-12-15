@@ -3,6 +3,17 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
+      "package_name": "social.flotilla",
+      "sha256_cert_fingerprints": [
+        "D0:2A:2E:82:75:92:4D:E2:13:E8:46:B8:EA:09:15:17:7F:46:7B:D1:49:E3:12:60:F0:01:D3:EF:42:9B:A2:DA",
+        "6D:AF:68:3E:1C:A8:3A:4C:D8:85:73:E9:73:9E:2A:A9:44:C8:5D:56:15:4E:34:42:30:55:7C:FF:ED:4A:D7:8C"
+      ]
+    }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
       "package_name": "club.budabit.mobile",
       "sha256_cert_fingerprints": [
         "DE:64:E6:61:DB:3B:51:70:4D:06:7C:1A:F7:79:17:23:88:39:67:CD:04:52:A3:E0:C0:79:9B:EB:90:E0:64:5D",

@@ -91,7 +91,7 @@ Inspected read-only in `/home/johnd/Work/strfry/deploy/budabit/policy/budabit/`:
 
 ## 5. Android App Links and Hosting
 
-- `static/.well-known/assetlinks.json` declares `delegate_permission/common.handle_all_urls` for package `club.budabit.mobile` with both the current release signing certificate fingerprint and its v3 rotation ancestor certificate fingerprint.
+- `static/.well-known/assetlinks.json` preserves the existing `social.flotilla` App Links entry and adds `delegate_permission/common.handle_all_urls` for package `club.budabit.mobile` with both the current release signing certificate fingerprint and its v3 rotation ancestor certificate fingerprint.
 - `@sveltejs/adapter-static` copies `static/.well-known/assetlinks.json` into `build/.well-known/assetlinks.json`, and `static/.htaccess` serves `.json` with `Content-Type: application/json` and CORS headers for `/.well-known/`.
 - `scripts/nsite-manifest.mjs` explicitly allowlists `.well-known/assetlinks.json` so NIP-5A manifests can also include it (uploaded as `.json` with `application/json`) while continuing to exclude `.htaccess` and other dot-paths.
 
