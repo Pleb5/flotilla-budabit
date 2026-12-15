@@ -33,6 +33,7 @@
     hideDate = false,
     profileRelays = [],
     collectionState,
+    collectionLabels = [],
     loadProfiles = true,
     compact = false,
   }: {
@@ -49,6 +50,7 @@
     hideDate?: boolean
     profileRelays?: string[]
     collectionState?: RepoCollectionReadState
+    collectionLabels?: string[]
     loadProfiles?: boolean
     compact?: boolean
   } = $props()
@@ -210,6 +212,17 @@
             {name || "Name missing!"}
           </p>
         </a>
+        {#each collectionLabels as label (label)}
+          <span
+            data-testid="repo-card-collection-label"
+            class={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+              label === "Community"
+                ? "border-primary/30 bg-primary/10 text-primary"
+                : "border-border bg-muted/60 text-muted-foreground"
+            }`}>
+            {label}
+          </span>
+        {/each}
         {#if community && communityPointer}
           <a
             href={makeExactCommunityPath(communityPointer)}

@@ -95,6 +95,7 @@ export {
 export { default as EventActions } from "./EventActions.svelte";
 export { default as ReactionSummary } from "./ReactionSummary.svelte";
 export { default as EventRenderer } from "./events/EventRenderer.svelte";
+export { default as GitCodeSnippetComponent } from "./events/GitCodeSnippetComponent.svelte";
 
 // User profile components
 export { default as UserAvatar } from "./UserAvatar.svelte";

@@ -20,6 +20,10 @@ import {
   parseAsset,
 } from "../../../packages/budabit-releases-extension/packages/iframe-app/src/lib/releases"
 export {assetDownloadUrl} from "../../../packages/budabit-releases-extension/packages/iframe-app/src/lib/releases"
+export {
+  AssetVerificationError,
+  downloadVerifiedAsset,
+} from "../../../packages/budabit-releases-extension/packages/iframe-app/src/lib/binary"
 
 type Event = NonNullable<ReturnType<typeof verifiedEvent>>
 type Query = typeof queryExtensionRelays

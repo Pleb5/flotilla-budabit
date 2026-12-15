@@ -539,7 +539,12 @@ body.keyboard-open .hide-on-keyboard {
 
 .markdown-content pre {
   overflow-x: auto;
+  overflow-y: hidden;
   max-width: 100%;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .markdown-content pre code {

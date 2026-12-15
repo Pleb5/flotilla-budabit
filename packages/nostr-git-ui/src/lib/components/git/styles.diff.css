@@ -131,13 +131,21 @@
   color: var(--diff-text-removed);
 }
 
+/* Whole-block horizontal scroll container for diff lines */
+.diff-lines-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  touch-action: pan-x pan-y;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 /* Code content */
 .diff-code-content {
   flex: 1;
   padding: 0.25rem 0.5rem;
-  white-space: pre-wrap;
-  word-break: break-all;
-  overflow-x: auto;
+  white-space: pre;
 }
 
 /* Syntax highlighting overrides for diff context */

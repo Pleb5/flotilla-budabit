@@ -66,6 +66,7 @@
   import LogIn from "@app/components/LogIn.svelte"
   import {getInteractiveCardTarget, preventDefault, stopPropagation} from "@lib/html"
   import GitItem from "@app/components/GitItem.svelte"
+  import CodeSnippetCard from "@app/components/CodeSnippetCard.svelte"
   import ProfileCircle from "@app/components/ProfileCircle.svelte"
   import ProfileDetail from "@app/components/ProfileDetail.svelte"
   import RepoMaintainerList from "@app/components/RepoMaintainerList.svelte"
@@ -96,7 +97,6 @@
     type RepoAnnouncementEvent,
   } from "@nostr-git/core/events"
   import {getTaggedRelaysFromRepoEvent} from "@nostr-git/core/utils"
-  import {GIT_PERMALINK} from "@nostr-git/core/types"
   import {
     repositoriesStore,
     Tabs,
@@ -150,12 +150,22 @@
   } from "@app/core/community-permissions"
   import {getEffectiveCommunityReportState} from "@app/core/community-reports"
   import {
+    CODE_SNIPPET_KIND,
+    GIT_PERMALINK_KIND,
     makeCommunityContentFilterPlan,
     makeCommunityRepositoryFilter,
     makeCommunityTargetingFilter,
     makeTargetedPublicationOriginalFilterPlan,
     makeTargetedPublicationOriginalRelayHintPlans,
   } from "@app/core/community-feeds"
+  import {
+    COMMUNITY_SNIPPETS_QUERY_LIMIT,
+    MY_SNIPPETS_QUERY_LIMIT,
+    deriveMyCodeSnippetsStore,
+    deriveMyPermalinksStore,
+    loadMySnippetsBounded,
+    snippetMatchesSearchQuery,
+  } from "@app/core/code-snippet-queries"
   import {fetchRelayEventsWithTimeout} from "@app/util/fetch-relay-events"
   import AddCircle from "@assets/icons/add-circle.svg?dataurl"
   import Git from "@assets/icons/git.svg?dataurl"
@@ -171,11 +181,8 @@
   import {makeRepoNaddrFromEvent} from "@app/util/repo-links"
   import {getEventShareRelayHints} from "@app/util/event-share"
   import {
-    getInitialGitMode,
     getInitialGitTab,
-    gitSelectedMode,
     gitSelectedTab,
-    type GitMode,
     type GitTab,
   } from "@app/util/git-tabs"
   import {
@@ -251,20 +258,6 @@
       unsubscribe()
     }
   })
-
-  const getPermalinkTagValue = (evt: NostrEvent, name: string) =>
-    evt.tags?.find(tag => tag[0] === name)?.[1] || ""
-
-  const getPermalinkTagValueAny = (evt: NostrEvent, names: string[]) => {
-    for (const name of names) {
-      const value = getPermalinkTagValue(evt, name)
-      if (value) return value
-    }
-    return ""
-  }
-
-  const getSnippetFilePath = (evt: NostrEvent) =>
-    getPermalinkTagValueAny(evt, ["file", "path", "f"]) || getPermalinkTagValue(evt, "p")
 
   const repoHasNotifications = (event: RepoAnnouncementEvent) => {
     let repoAddress = ""
@@ -458,23 +451,16 @@
     parseCommunityNaddr(getInitialGitCommunityInput()) || getStore(activeExactCommunityPointer)
   const getInitialGitCommunityPubkey = () => getInitialGitCommunityPointer()?.ownerPubkey || ""
 
-  const getInitialGitModeForContext = (): GitMode => {
-    const entry = getInitialGitEntry()
-    if (entry === GIT_PERSONAL_ENTRY) return "personal"
-    if (entry === GIT_COMMUNITY_ENTRY || parseCommunityNaddr(getInitialGitCommunityInput())) {
-      return "community"
-    }
-    return getInitialGitMode()
-  }
-
   const getInitialGitTabForContext = (): GitTab =>
     getInitialGitEntry() === GIT_PERSONAL_ENTRY || getInitialGitEntry() === GIT_COMMUNITY_ENTRY
       ? "my-repos"
       : getInitialGitTab()
 
+  type SnippetScopeFilter = "all" | "personal" | "community"
+
   let loading = $state(true)
-  let activeMode = $state<GitMode>(getInitialGitModeForContext())
   let activeTab = $state<GitTab>(getInitialGitTabForContext())
+  let snippetScopeFilter = $state<SnippetScopeFilter>("all")
   let selectedCommunityAddress = $state(getInitialGitCommunityPointer()?.address || "")
   let selectedCommunityPubkey = $state(getInitialGitCommunityPubkey())
   let gitTabHydrated = $state(false)
@@ -496,7 +482,8 @@
   let repoDiscoveryStatus = $state<RepoDiscoveryStatus>(createEmptyRepoDiscoveryStatus())
   let repoDiscoveryController: AbortController | null = null
   let repoDiscoveryDebounceTimer: ReturnType<typeof setTimeout> | null = null
-  let snippetsLoadedFor = $state<string | null>(null)
+  let snippetsLoadKey = $state("")
+  let mySnippetsLoading = $state(false)
 
   const hasRepositoryTextSearchIntent = $derived.by(() => {
     if (activeTab === "snippets") return false
@@ -527,9 +514,6 @@
 
   $effect(() => {
     if (!gitTabHydrated) return
-    if ($gitSelectedMode !== activeMode) {
-      gitSelectedMode.set(activeMode)
-    }
     if ($gitSelectedTab !== activeTab) {
       gitSelectedTab.set(activeTab)
     }
@@ -553,13 +537,12 @@
     }
   })
 
-  // Load repos reactively when pubkey or relays change
-  // Consolidated from duplicate effects to prevent flickering
+  // Load personal repos reactively whenever the Repos tab or search is active
   let lastLoadedPersonalRepoKey = $state("")
   let personalRepoLoadRequestId = 0
   let personalRepoAnnouncementsSettled = $state(false)
   $effect(() => {
-    if ((activeMode !== "personal" || activeTab !== "my-repos") && !hasRepositoryTextSearchIntent) {
+    if (activeTab !== "my-repos" && !hasRepositoryTextSearchIntent) {
       personalRepoLoadRequestId += 1
       personalRepoAnnouncementsSettled = true
       lastLoadedPersonalRepoKey = ""
@@ -612,12 +595,37 @@
   })
 
   $effect(() => {
-    if (activeTab !== "snippets") return
-    if (!$pubkey) return
-    if (snippetsLoadedFor === $pubkey) return
-    const filter = {kinds: [GIT_PERMALINK], authors: [$pubkey]} as Filter
-    load({relays: bookmarkRelays, filters: [filter]})
-    snippetsLoadedFor = $pubkey
+    if (activeTab !== "snippets") {
+      mySnippetsLoading = false
+      return
+    }
+    if (!$pubkey || bookmarkRelays.length === 0) {
+      mySnippetsLoading = false
+      return
+    }
+    const relayKey = bookmarkRelays.slice().sort().join(",")
+    const key = `${$pubkey}:${relayKey}`
+    if (snippetsLoadKey === key) return
+    snippetsLoadKey = key
+    mySnippetsLoading = true
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, gitPageLoadController.signal])
+    void loadMySnippetsBounded({
+      pubkey: $pubkey,
+      relays: bookmarkRelays,
+      signal,
+      limit: MY_SNIPPETS_QUERY_LIMIT,
+      includePermalinks: true,
+    })
+      .catch(error => {
+        if (!signal.aborted) {
+          console.warn("[git/+page] Failed to load personal snippets", error)
+        }
+      })
+      .finally(() => {
+        if (!signal.aborted) mySnippetsLoading = false
+      })
+    return () => controller.abort()
   })
 
   // Repo announcements should always be fetched from the current derived relay set
@@ -740,7 +748,6 @@
     const entry = currentPage.url.searchParams.get(GIT_ENTRY_PARAM)?.trim() || ""
     if (entry !== GIT_PERSONAL_ENTRY && entry !== GIT_COMMUNITY_ENTRY) return
 
-    activeMode = entry
     activeTab = "my-repos"
 
     if (entry === GIT_COMMUNITY_ENTRY) {
@@ -770,13 +777,11 @@
 
     clearActiveExactCommunity()
     setActiveExactCommunityPointer(parsed)
-    activeMode = "community"
     selectedCommunityAddress = parsed.address
     selectedCommunityPubkey = parsed.ownerPubkey
   })
 
   $effect(() => {
-    if (activeMode !== "community") return
     if (parseCommunityNaddr(requestedGitCommunityInput)) return
     const pointer = $activeExactCommunityPointer
 
@@ -792,6 +797,12 @@
     ) {
       selectedCommunityAddress = ""
       selectedCommunityPubkey = ""
+    }
+
+    if (!selectedCommunityAddress && repoViewCommunityOptions.length > 0) {
+      const first = repoViewCommunityOptions[0]
+      selectedCommunityAddress = first.address || ""
+      selectedCommunityPubkey = first.ownerPubkey || ""
     }
   })
 
@@ -813,8 +824,7 @@
       (selectedCommunityPubkey ? getCommunityOptionLabel(selectedCommunityPubkey) : ""),
   )
   const communityOptionsLoading = $derived(
-    activeMode === "community" &&
-      !selectedCommunityPubkey &&
+    !selectedCommunityPubkey &&
       repoViewCommunityOptions.length === 0 &&
       $communityPreferencesLoading,
   )
@@ -873,7 +883,7 @@
     return Array.from(
       new Set(
         [
-          ...(activeMode === "community" ? selectedCommunityProfileRelays : []),
+          ...selectedCommunityProfileRelays,
           model.communityRelay,
           getRepoCardRelayHint(event, model.address),
           ...trackedRelays,
@@ -975,15 +985,17 @@
     getSelectedCommunityTargetWriterPubkeys(COMMUNITY_WRITE_TARGETS.reaction),
   )
   const selectedCommunitySnippetWriterPubkeys = $derived.by(() =>
-    getSelectedCommunityTargetWriterPubkeys(COMMUNITY_WRITE_TARGETS.permalink),
+    Array.from(
+      new Set([
+        ...getSelectedCommunityTargetWriterPubkeys(COMMUNITY_WRITE_TARGETS.snippet),
+        ...getSelectedCommunityTargetWriterPubkeys(COMMUNITY_WRITE_TARGETS.permalink),
+      ]),
+    ),
   )
 
   let selectedCommunityAuthorityLoadKey = ""
   $effect(() => {
-    if (
-      (activeMode !== "community" && !hasRepositoryTextSearchIntent) ||
-      selectedCommunityRelays.length === 0
-    ) {
+    if (!selectedCommunityAddress || selectedCommunityRelays.length === 0) {
       selectedCommunityAuthorityLoadKey = ""
       return
     }
@@ -1002,7 +1014,7 @@
   let selectedCommunityReportDeleteLoadKey = ""
   $effect(() => {
     if (
-      (activeMode !== "community" && !hasRepositoryTextSearchIntent) ||
+      !selectedCommunityAddress ||
       selectedCommunityRelays.length === 0 ||
       selectedCommunityReportDeleteFilters.length === 0
     ) {
@@ -1052,8 +1064,7 @@
   let settledStarredRepoLoadKey = $state("")
 
   const repos = $derived.by(() => {
-    if ((activeMode !== "personal" || activeTab !== "bookmarks") && !hasRepositoryTextSearchIntent)
-      return undefined
+    if (activeTab !== "bookmarks" && !hasRepositoryTextSearchIntent) return undefined
     if (!hasRepoStarAddresses) return undefined
 
     const addresses = renderedRepoStarAddresses
@@ -1164,8 +1175,7 @@
   $effect(() => {
     void communityRepoRetryVersion
     if (
-      ((activeMode !== "community" || activeTab !== "my-repos") &&
-        !hasRepositoryTextSearchIntent) ||
+      (activeTab !== "my-repos" && !hasRepositoryTextSearchIntent) ||
       !selectedCommunityAddress ||
       selectedCommunityListRelays.length === 0 ||
       communityRepoFilterPlan.relayFilters.length === 0
@@ -1253,13 +1263,28 @@
     loadedStarredRepos.some(repo => repoHasNotifications(repo.event as RepoAnnouncementEvent)),
   )
 
-  const mySnippetsEvents = $derived.by(() => {
-    if (!$pubkey) return undefined
-    const filter = {kinds: [GIT_PERMALINK], authors: [$pubkey]} as Filter
-    return deriveEventsDesc(deriveEventsById({repository, filters: [filter]}))
-  })
+  const myCodeSnippetsStore = $derived.by(() =>
+    $pubkey ? deriveMyCodeSnippetsStore($pubkey, MY_SNIPPETS_QUERY_LIMIT) : undefined,
+  )
+  const myPermalinksStore = $derived.by(() =>
+    $pubkey ? deriveMyPermalinksStore($pubkey, MY_SNIPPETS_QUERY_LIMIT) : undefined,
+  )
 
-  const snippets = $derived.by(() => ($mySnippetsEvents ? ($mySnippetsEvents as NostrEvent[]) : []))
+  const myCodeSnippets = $derived.by(() =>
+    $myCodeSnippetsStore ? ($myCodeSnippetsStore as TrustedEvent[]) : [],
+  )
+  const myPermalinks = $derived.by(() =>
+    $myPermalinksStore ? ($myPermalinksStore as TrustedEvent[]) : [],
+  )
+  const snippets = $derived.by(() => {
+    const byId = new Map<string, TrustedEvent>()
+    for (const evt of [...myCodeSnippets, ...myPermalinks]) {
+      if (!byId.has(evt.id)) byId.set(evt.id, evt)
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+    )
+  })
 
   const snippetQuery = $derived.by(() => normalizeSearchValue(searchQuery.trim()))
 
@@ -1351,8 +1376,7 @@
 
   const communityStarProfileRequests = new Set<string>()
   $effect(() => {
-    if (activeMode !== "community" || activeTab !== "bookmarks" || !$communityStarReactionEvents)
-      return
+    if (activeTab !== "bookmarks" || !$communityStarReactionEvents) return
 
     for (const event of $communityStarReactionEvents as TrustedEvent[]) {
       const star = parseRepoStarReaction(event)
@@ -1395,9 +1419,11 @@
   const communitySnippetTargetFilters = $derived.by(() =>
     selectedCommunityPointer
       ? [
-          makeCommunityTargetingFilter(selectedCommunityPointer.communityId, [GIT_PERMALINK], {
-            limit: REPO_LIST_ANNOUNCEMENT_LIMIT,
-          }),
+          makeCommunityTargetingFilter(
+            selectedCommunityPointer.communityId,
+            [CODE_SNIPPET_KIND, GIT_PERMALINK_KIND],
+            {limit: COMMUNITY_SNIPPETS_QUERY_LIMIT},
+          ),
         ]
       : [],
   )
@@ -1429,7 +1455,7 @@
             : [],
           events: $communitySnippetTargetEvents as TrustedEvent[],
           reportState: selectedCommunityReportState,
-          kinds: [GIT_PERMALINK],
+          kinds: [CODE_SNIPPET_KIND, GIT_PERMALINK_KIND],
         })
       : [],
   )
@@ -1462,6 +1488,20 @@
   const communitySnippetRelayHintPlans = $derived.by(() =>
     makeTargetedPublicationOriginalRelayHintPlans(eligibleCommunitySnippetTargetEvents),
   )
+  const communityDirectSnippetFilterPlan = $derived.by(() =>
+    selectedCommunityDefinition
+      ? makeCommunityContentFilterPlan(
+          [
+            {
+              kinds: [CODE_SNIPPET_KIND, GIT_PERMALINK_KIND],
+              "#h": [selectedCommunityDefinition.communityId],
+              limit: COMMUNITY_SNIPPETS_QUERY_LIMIT,
+            },
+          ],
+          selectedCommunitySnippetWriterPubkeys,
+        )
+      : {relayFilters: [], localFilters: []},
+  )
   const communitySnippetEvents = $derived.by(() =>
     communitySnippetFilterPlan.localFilters.length
       ? deriveEventsDesc(
@@ -1472,34 +1512,115 @@
         )
       : undefined,
   )
-  const communitySnippets = $derived.by(() =>
-    $communitySnippetEvents ? ($communitySnippetEvents as NostrEvent[]) : [],
+  const communityDirectSnippetEvents = $derived.by(() =>
+    communityDirectSnippetFilterPlan.localFilters.length
+      ? deriveEventsDesc(
+          deriveEventsById({
+            repository,
+            filters: communityDirectSnippetFilterPlan.localFilters as any,
+          }),
+        )
+      : undefined,
   )
-
-  const filteredSnippets = $derived.by(() => {
-    const items = activeMode === "community" ? communitySnippets : snippets
-    if (activeTab !== "snippets") return items
-    if (!snippetQuery) return items
-    return items.filter(evt => {
-      const haystack = [
-        getPermalinkTagValue(evt, "a"),
-        getPermalinkTagValue(evt, "repo"),
-        getPermalinkTagValue(evt, "commit"),
-        getPermalinkTagValue(evt, "parent-commit"),
-        getSnippetFilePath(evt),
-        evt.content,
-      ]
-        .map(normalizeSearchValue)
-        .join(" ")
-      return haystack.includes(snippetQuery)
-    })
+  const communitySnippets = $derived.by(() => {
+    const byId = new Map<string, TrustedEvent>()
+    const targeted = $communitySnippetEvents ? ($communitySnippetEvents as TrustedEvent[]) : []
+    const direct = $communityDirectSnippetEvents
+      ? ($communityDirectSnippetEvents as TrustedEvent[])
+      : []
+    for (const evt of [...targeted, ...direct]) {
+      if (!byId.has(evt.id)) byId.set(evt.id, evt)
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+    )
   })
 
-  const getSnippetShareRelays = (event: NostrEvent) => {
+  let communityDirectSnippetLoadKey = ""
+  $effect(() => {
+    if (
+      activeTab !== "snippets" ||
+      !selectedCommunityAddress ||
+      selectedCommunityListRelays.length === 0 ||
+      communityDirectSnippetFilterPlan.relayFilters.length === 0
+    ) {
+      communityDirectSnippetLoadKey = ""
+      return
+    }
+    const key = JSON.stringify({
+      community: selectedCommunityAddress,
+      relays: selectedCommunityListRelays,
+      filters: communityDirectSnippetFilterPlan.relayFilters,
+    })
+    if (key === communityDirectSnippetLoadKey) return
+    communityDirectSnippetLoadKey = key
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, gitPageLoadController.signal])
+    void loadBoundedCommunityHistory({
+      relays: selectedCommunityListRelays,
+      relayFilters: communityDirectSnippetFilterPlan.relayFilters,
+      localFilters: communityDirectSnippetFilterPlan.localFilters,
+      priority: RELAY_REQUEST_PRIORITY.interactive,
+      owner: `global-git-community-direct-snippets:${selectedCommunityAddress}`,
+      pageSize: COMMUNITY_SNIPPETS_QUERY_LIMIT,
+      maxPages: 1,
+      signal,
+    }).catch(error => {
+      if (!signal.aborted) {
+        console.warn("[git/+page] Failed to load direct community snippets", error)
+      }
+    })
+    return () => controller.abort()
+  })
+
+  type CombinedSnippetEntry = {
+    event: TrustedEvent
+    inPersonal: boolean
+    inCommunity: boolean
+    labels: Array<"Community" | "Personal">
+  }
+
+  const combinedSnippets = $derived.by((): CombinedSnippetEntry[] => {
+    const entries = new Map<string, CombinedSnippetEntry>()
+    const upsert = (event: TrustedEvent, source: "personal" | "community") => {
+      const existing = entries.get(event.id)
+      const inPersonal =
+        Boolean(existing?.inPersonal) ||
+        source === "personal" ||
+        Boolean($pubkey && event.pubkey === $pubkey)
+      const inCommunity = Boolean(existing?.inCommunity) || source === "community"
+      const labels: Array<"Community" | "Personal"> = []
+      if (inCommunity) labels.push("Community")
+      if (inPersonal) labels.push("Personal")
+      entries.set(event.id, {event, inPersonal, inCommunity, labels})
+    }
+
+    for (const evt of snippets) upsert(evt, "personal")
+    for (const evt of communitySnippets) upsert(evt, "community")
+
+    return Array.from(entries.values()).sort(
+      (a, b) => b.event.created_at - a.event.created_at || a.event.id.localeCompare(b.event.id),
+    )
+  })
+
+  const filteredSnippetEntries = $derived.by(() => {
+    let items = combinedSnippets
+    if (snippetScopeFilter === "personal") {
+      items = items.filter(entry => entry.inPersonal)
+    } else if (snippetScopeFilter === "community") {
+      items = items.filter(entry => entry.inCommunity)
+    }
+    if (activeTab !== "snippets" || !snippetQuery) return items
+    return items.filter(entry => snippetMatchesSearchQuery(entry.event, snippetQuery))
+  })
+
+  const filteredSnippets = $derived.by(() => filteredSnippetEntries.map(entry => entry.event))
+
+  const getSnippetShareRelays = (event: TrustedEvent) => {
     const eventRelays = getEventShareRelayHints(event as any)
     if (eventRelays.length > 0) return eventRelays
 
-    return activeMode === "community" ? selectedCommunityRelays : bookmarkRelays
+    return Array.from(new Set([...selectedCommunityRelays, ...bookmarkRelays]))
   }
 
   let communityTargetLoadKey = ""
@@ -1508,7 +1629,6 @@
   const communityCurationRetryVersion = $state(0)
   const communityCurationSearchTab = $derived.by(() => {
     if (hasRepositoryTextSearchIntent) return "bookmarks" as const
-    if (activeMode !== "community") return null
     return activeTab === "bookmarks" || activeTab === "snippets" ? activeTab : null
   })
   $effect(() => {
@@ -1696,8 +1816,7 @@
   let communityStarReposSettled = $state(false)
   $effect(() => {
     if (
-      ((activeMode !== "community" || activeTab !== "bookmarks") &&
-        !hasRepositoryTextSearchIntent) ||
+      (activeTab !== "bookmarks" && !hasRepositoryTextSearchIntent) ||
       communityRepoStarAddresses.length === 0
     ) {
       communityStarRepoLoadRequestId += 1
@@ -1733,16 +1852,58 @@
     })
   })
 
-  // Filter repos based on active tab
+  const mergeUniqueReposByAddress = (
+    primary: LoadedRepoSearchItem[],
+    secondary: LoadedRepoSearchItem[],
+  ) => {
+    const byAddress = new Map<string, LoadedRepoSearchItem>()
+    for (const item of [...primary, ...secondary]) {
+      if (!item?.address) continue
+      const existing = byAddress.get(item.address)
+      if (!existing || item.event.created_at > existing.event.created_at) {
+        byAddress.set(item.address, item)
+      }
+    }
+    return Array.from(byAddress.values())
+  }
+
+  const communityRepoAddressSet = $derived(new Set(latestCommunityRepos.map(repo => repo.address)))
+  const personalRepoAddressSet = $derived(new Set(latestMyRepos.map(repo => repo.address)))
+  const communityStarAddressSet = $derived(
+    new Set(loadedCommunityStarRepos.map(repo => repo.address)),
+  )
+  const personalStarAddressSet = $derived(new Set(loadedStarredRepos.map(repo => repo.address)))
+
+  const getRepoCollectionLabels = (address: string): Array<"Community" | "Personal"> => {
+    if (!address) return []
+    const labels: Array<"Community" | "Personal"> = []
+    const isCommunity =
+      activeTab === "bookmarks"
+        ? communityStarAddressSet.has(address)
+        : hasRepoSearchInput
+          ? communityRepoAddressSet.has(address) || communityStarAddressSet.has(address)
+          : communityRepoAddressSet.has(address)
+    const isPersonal =
+      activeTab === "bookmarks"
+        ? personalStarAddressSet.has(address)
+        : hasRepoSearchInput
+          ? personalRepoAddressSet.has(address) || personalStarAddressSet.has(address)
+          : personalRepoAddressSet.has(address)
+
+    if (isCommunity) labels.push("Community")
+    if (isPersonal) labels.push("Personal")
+    return labels
+  }
+
+  // Unified deduplicated repo list combining Community and Personal repositories
   const filteredRepos = $derived.by(() => {
     if (activeTab === "snippets") {
       return []
     }
     if (activeTab === "bookmarks") {
-      return activeMode === "community" ? loadedCommunityStarRepos : loadedStarredRepos
-    } else {
-      return activeMode === "community" ? latestCommunityRepos : latestMyRepos
+      return mergeUniqueReposByAddress(loadedCommunityStarRepos, loadedStarredRepos)
     }
+    return mergeUniqueReposByAddress(latestCommunityRepos, latestMyRepos)
   })
 
   // Detect if search query is a bech32 account/address search
@@ -2126,9 +2287,9 @@
   )
   const repoCardsScopeContext = $derived.by(() =>
     JSON.stringify([
-      activeMode,
+      "unified",
       activeTab,
-      activeMode === "community" ? selectedCommunityAddress : "",
+      selectedCommunityAddress,
       $pubkey || "",
       accountSearchContext,
     ]),
@@ -2178,15 +2339,9 @@
     const personalRepos = latestMyRepos.map(repo => repo.address)
     const personalStars = loadedStarredRepos.map(repo => repo.address)
 
-    if (activeMode === "community") {
-      return activeTab === "bookmarks"
-        ? [communityStars, communityRepos, personalStars, personalRepos]
-        : [communityRepos, communityStars, personalRepos, personalStars]
-    }
-
     return activeTab === "bookmarks"
-      ? [personalStars, personalRepos, communityStars, communityRepos]
-      : [personalRepos, personalStars, communityRepos, communityStars]
+      ? [communityStars, personalStars, communityRepos, personalRepos]
+      : [communityRepos, personalRepos, communityStars, personalStars]
   })
 
   const localSearchFilteredRepos = $derived.by(() => {
@@ -2758,9 +2913,7 @@
   )
   const hasMoreRepoResults = $derived(
     searchFilteredRepos.length > visibleSearchFilteredRepos.length ||
-      (activeMode === "personal" &&
-        activeTab === "bookmarks" &&
-        repoStarAddresses.length > repoResultsVisibleLimit) ||
+      (activeTab === "bookmarks" && repoStarAddresses.length > repoResultsVisibleLimit) ||
       (!trimmedActiveRepoSearchQuery && searchFilteredRepos.length >= repoResultsVisibleLimit) ||
       (trimmedActiveRepoSearchQuery && canContinueRepoDiscovery),
   )
@@ -2901,8 +3054,7 @@
       .filter((model): model is RepoListCardModel => Boolean(model)),
   )
   const personalStarredReposLoading = $derived(
-    activeMode === "personal" &&
-      activeTab === "bookmarks" &&
+    activeTab === "bookmarks" &&
       Boolean($pubkey) &&
       (!$repoListHydrationReadyStore ||
         !$repoCollections.personalHistorySettled ||
@@ -2911,28 +3063,23 @@
   const activeRepoDataLoading = $derived.by(() => {
     if (activeTab === "snippets" || isAccountSearch) return false
 
-    if (activeMode === "personal") {
-      if (!$pubkey) return false
-      if (activeTab === "my-repos") {
-        return !$repoListHydrationReadyStore || !personalRepoAnnouncementsSettled
-      }
-      if (activeTab === "bookmarks") return personalStarredReposLoading
-      return false
+    if (activeTab === "my-repos") {
+      const personalLoading =
+        Boolean($pubkey) && (!$repoListHydrationReadyStore || !personalRepoAnnouncementsSettled)
+      const communityLoading =
+        Boolean(selectedCommunityAddress) &&
+        (!$repoListHydrationReadyStore || !communityRepoAnnouncementsSettled)
+      return personalLoading || communityLoading
     }
 
-    if (activeMode === "community") {
-      if (!selectedCommunityAddress) return false
-      if (activeTab === "my-repos") {
-        return !$repoListHydrationReadyStore || !communityRepoAnnouncementsSettled
-      }
-      if (activeTab === "bookmarks") {
-        return (
-          !communityTargetsSettled ||
+    if (activeTab === "bookmarks") {
+      const communityStarsLoading =
+        Boolean(selectedCommunityAddress) &&
+        (!communityTargetsSettled ||
           !communityTargetDeletesSettled ||
           !communityOriginalsSettled ||
-          !communityStarReposSettled
-        )
-      }
+          !communityStarReposSettled)
+      return personalStarredReposLoading || communityStarsLoading
     }
 
     return false
@@ -2981,7 +3128,7 @@
     markPerformanceDiagnosticsMilestone(active.id, name, detail)
   }
   const getPerformanceBackgroundDetail = () => ({
-    mode: activeMode,
+    mode: "unified",
     tab: activeTab,
     hydrationReady: $repoListHydrationReadyStore,
     personalRepoAnnouncementsSettled,
@@ -3025,9 +3172,9 @@
     const active = $activePerformanceDiagnosticsRun
     if (!active || active.route !== $page.url.pathname) return
 
-    markPerformanceMilestone("route-mounted", {mode: activeMode, tab: activeTab})
+    markPerformanceMilestone("route-mounted", {mode: "unified", tab: activeTab})
     recordPerformanceDiagnostics(active.id, "git-state", {
-      mode: activeMode,
+      mode: "unified",
       tab: activeTab,
       scopeContext: repoCardsScopeContext,
       sourceCount: sortedRepoCards.length,
@@ -3053,7 +3200,7 @@
 
     const foregroundKey = JSON.stringify([
       active.id,
-      activeMode,
+      "unified",
       activeTab,
       repoCardsScopeContext,
       repoCardsContext,
@@ -3069,7 +3216,7 @@
           return
         const currentKey = JSON.stringify([
           current.id,
-          activeMode,
+          "unified",
           activeTab,
           repoCardsScopeContext,
           repoCardsContext,
@@ -3085,7 +3232,7 @@
         }
         markPerformanceMilestone("loading-settled")
         markPerformanceMilestone("foreground-settled", {
-          mode: activeMode,
+          mode: "unified",
           tab: activeTab,
           cards: repoCardModelsForEnrichment.length,
           foreground: hasPositiveResult ? "stable-rendered-cards" : "authoritative-empty",
@@ -3383,8 +3530,7 @@
       return
     }
 
-    const shouldResolveEmpty =
-      activeMode === "community" || activeMode === "personal" || activeTab === "bookmarks"
+    const shouldResolveEmpty = true
     if (reposToShow.length > 0 || !loading || shouldResolveEmpty) {
       loading = false
       if (reposToShow.length > 0) {
@@ -3540,7 +3686,7 @@
   }
 
   const getCommunityRepoStargazerPubkeys = (model: RepoListCardModel) => {
-    if (activeMode !== "community" || activeTab !== "bookmarks" || !$communityStarReactionEvents) {
+    if (activeTab !== "bookmarks" || !$communityStarReactionEvents) {
       return []
     }
 
@@ -3822,7 +3968,7 @@
       }
 
       await loadBudabitProfile(pubkey, {
-        communityRelays: activeMode === "community" ? selectedCommunityProfileRelays : [],
+        communityRelays: selectedCommunityProfileRelays,
       })
       const refreshed = getStore(profilesByPubkey)?.get(pubkey)
       if (refreshed) {
@@ -4015,15 +4161,23 @@
           ]
         : isAccountSearch
           ? accountSearchRepos
-          : activeMode === "community"
-            ? activeTab === "bookmarks"
-              ? loadedCommunityStarRepos
-              : latestCommunityRepos
-            : activeTab === "bookmarks"
-              ? loadedStarredRepos
-              : latestMyRepos,
+          : activeTab === "bookmarks"
+            ? [...loadedCommunityStarRepos, ...loadedStarredRepos]
+            : [...latestCommunityRepos, ...latestMyRepos],
       tracker.getRelays,
     ),
+  )
+  const combinedRepoDeletionRelays = $derived(
+    Array.from(
+      new Set(
+        activeTab === "bookmarks"
+          ? [...getStarredRepoLoadRelays(communityRepoStarAddresses), ...starredRepoRelaysToQuery]
+          : [...selectedCommunityListRelays, ...repoListReadRelays],
+      ),
+    ),
+  )
+  const combinedSnippetDeletionRelays = $derived(
+    Array.from(new Set([...selectedCommunityListRelays, ...bookmarkRelays])),
   )
 </script>
 
@@ -4031,13 +4185,7 @@
   scope="git-grid"
   relays={isAccountSearch && accountSearch.pubkey
     ? getAccountSearchRelays(accountSearch.pubkey, accountSearch.relayHints)
-    : activeTab === "bookmarks"
-      ? activeMode === "community"
-        ? getStarredRepoLoadRelays(communityRepoStarAddresses)
-        : starredRepoRelaysToQuery
-      : activeMode === "community"
-        ? selectedCommunityListRelays
-        : repoListReadRelays}
+    : combinedRepoDeletionRelays}
   targets={displayedRepoDeletionTargets}
   sourcePlans={displayedRepoDeletionSources}
   ready={$repoListHydrationReadyStore &&
@@ -4048,11 +4196,9 @@
 
 <DeletionHydration
   scope="git-snippets"
-  relays={activeMode === "community" ? selectedCommunityListRelays : bookmarkRelays}
-  targets={activeMode === "community"
-    ? [...filteredSnippets, ...($communitySnippetTargetEvents || [])]
-    : filteredSnippets}
-  sourcePlans={activeMode === "community" ? communitySnippetRelayHintPlans : []}
+  relays={combinedSnippetDeletionRelays}
+  targets={[...filteredSnippets, ...($communitySnippetTargetEvents || [])]}
+  sourcePlans={communitySnippetRelayHintPlans}
   ready={$repoListHydrationReadyStore && activeTab === "snippets" && filteredSnippets.length > 0} />
 
 <svelte:head>
@@ -4068,12 +4214,12 @@
   {#snippet title()}
     <div class="flex min-w-0 flex-col leading-tight">
       <strong>Git Repositories</strong>
-      {#if activeMode === "community" && selectedCommunityLabel}
+      {#if selectedCommunityLabel}
         <span class="truncate text-xs font-normal text-muted-foreground">
-          Viewing {selectedCommunityLabel}
+          {selectedCommunityLabel} & Personal
         </span>
-      {:else if activeMode === "personal"}
-        <span class="truncate text-xs font-normal text-muted-foreground">Personal Git</span>
+      {:else}
+        <span class="truncate text-xs font-normal text-muted-foreground">Personal & Community</span>
       {/if}
     </div>
   {/snippet}
@@ -4092,7 +4238,7 @@
 <PageContent
   class={`${gitPageWidthClass} mt-4 flex flex-grow flex-col gap-4 overflow-auto p-2`}
   data-perf="git-root"
-  data-perf-mode={activeMode}
+  data-perf-mode="unified"
   data-perf-tab={activeTab}
   data-perf-loading={repoListLoading || repoSearchUpdating ? "true" : "false"}
   data-perf-cards={repoCardModelsForEnrichment.length}>
@@ -4108,23 +4254,16 @@
   </div>
   <!-- Tabs and Search Bar -->
   <div class="flex flex-col gap-3">
-    <div
-      class="flex flex-col gap-3 rounded-lg border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between">
-      <div class="grid grid-cols-2 gap-2 sm:flex">
-        <button
-          type="button"
-          class={`btn btn-sm ${activeMode === "community" ? "btn-primary" : "btn-ghost"}`}
-          onclick={() => (activeMode = "community")}>
-          Community Curated
-        </button>
-        <button
-          type="button"
-          class={`btn btn-sm ${activeMode === "personal" ? "btn-primary" : "btn-ghost"}`}
-          onclick={() => (activeMode = "personal")}>
-          Personal
-        </button>
-      </div>
-      {#if activeMode === "community"}
+    {#if repoViewCommunityOptions.length > 0}
+      <div
+        class="flex flex-col gap-2 rounded-lg border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span class="font-medium text-foreground">Collections</span>
+          <span class="rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-primary"
+            >Community</span>
+          <span class="rounded-full border border-border bg-muted/60 px-2 py-0.5 text-muted-foreground"
+            >Personal</span>
+        </div>
         <label class="flex min-w-0 flex-col gap-1 text-sm sm:min-w-80">
           <span class="text-xs font-medium uppercase tracking-wide text-muted-foreground"
             >Community</span>
@@ -4132,19 +4271,15 @@
             value={selectedCommunityAddress}
             onchange={event => selectGitCommunity((event.currentTarget as HTMLSelectElement).value)}
             class="select select-bordered select-sm w-full">
-            {#if repoViewCommunityOptions.length === 0}
-              <option value="">No communities</option>
-            {:else}
-              <option value="" disabled>Select a community</option>
-              {#each repoViewCommunityOptions as option (option.address)}
-                <option value={option.address}
-                  >{option.name || option.label || option.communityId}</option>
-              {/each}
-            {/if}
+            <option value="" disabled>Select a community</option>
+            {#each repoViewCommunityOptions as option (option.address)}
+              <option value={option.address}
+                >{option.name || option.label || option.communityId}</option>
+            {/each}
           </select>
         </label>
-      {/if}
-    </div>
+      </div>
+    {/if}
     <Tabs bind:value={activeTab} class="w-full">
       <div class="flex flex-col gap-3">
         <div
@@ -4248,15 +4383,39 @@
 
   {#if activeTab === "snippets"}
     <div class="flex min-w-0 flex-col gap-3" in:fade={{duration: 150}}>
-      <div class="flex items-center justify-between">
-        <h3 class="text-sm font-semibold text-muted-foreground">
-          {activeMode === "community" ? "Community Snippets" : "Your Snippets"}
-        </h3>
-        {#if $pubkey}
-          <span class="text-xs text-muted-foreground">{filteredSnippets.length}</span>
-        {/if}
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="text-sm font-semibold text-muted-foreground">Snippets</h3>
+          <span class="text-xs text-muted-foreground">{filteredSnippetEntries.length}</span>
+        </div>
+        <div class="flex items-center gap-1" role="group" aria-label="Filter snippets">
+          <button
+            type="button"
+            class={`btn btn-xs ${snippetScopeFilter === "all" ? "btn-primary" : "btn-ghost"}`}
+            onclick={() => (snippetScopeFilter = "all")}>
+            All
+          </button>
+          <button
+            type="button"
+            class={`btn btn-xs ${snippetScopeFilter === "personal" ? "btn-primary" : "btn-ghost"}`}
+            onclick={() => (snippetScopeFilter = "personal")}>
+            My Snippets
+          </button>
+          <button
+            type="button"
+            class={`btn btn-xs ${snippetScopeFilter === "community" ? "btn-primary" : "btn-ghost"}`}
+            onclick={() => (snippetScopeFilter = "community")}>
+            Community
+          </button>
+        </div>
       </div>
-      {#if activeMode === "community" && !selectedCommunityPubkey}
+      {#if mySnippetsLoading && filteredSnippetEntries.length === 0}
+        <p class="flex h-10 items-center justify-center py-12">
+          <Spinner loading>Loading snippets...</Spinner>
+        </p>
+      {:else if snippetScopeFilter === "personal" && !$pubkey}
+        <p class="text-sm text-muted-foreground">Sign in to view your snippets.</p>
+      {:else if snippetScopeFilter === "community" && !selectedCommunityPubkey}
         <div
           class="rounded-lg border border-border bg-card p-6 text-center text-sm text-muted-foreground">
           {#if communityOptionsLoading}
@@ -4267,7 +4426,7 @@
             </strong>
             <p class="mx-auto mt-2 max-w-md">
               {repoViewCommunityOptions.length === 0
-                ? "Join or create a community to view curated snippets."
+                ? "Join or create a community to view community snippets."
                 : "Select a community above to view its curated snippets."}
             </p>
             {#if repoViewCommunityOptions.length === 0}
@@ -4282,18 +4441,47 @@
             {/if}
           {/if}
         </div>
-      {:else if !$pubkey && activeMode === "personal"}
-        <p class="text-sm text-muted-foreground">Sign in to view your snippets.</p>
-      {:else if filteredSnippets.length === 0}
+      {:else if filteredSnippetEntries.length === 0}
         <p class="text-sm text-muted-foreground">
-          {activeMode === "community"
-            ? "No curated snippets found for this community."
-            : "No snippets yet. Create a permalink from a code file or diff."}
+          {#if searchQuery.trim()}
+            No snippets found matching "{searchQuery.trim()}".
+          {:else if !$pubkey && !selectedCommunityPubkey}
+            Sign in or join a community to view snippets.
+          {:else if snippetScopeFilter === "community"}
+            No community snippets found yet.
+          {:else}
+            No snippets yet. Select lines in any code file to create a NIP-C0 snippet or permalink.
+          {/if}
         </p>
       {:else}
         <div class="flex min-w-0 flex-col gap-3">
-          {#each filteredSnippets as snippet (snippet.id)}
-            <EventRenderer event={snippet as any} relays={getSnippetShareRelays(snippet)} />
+          {#each filteredSnippetEntries as entry (entry.event.id)}
+            {#if entry.event.kind === CODE_SNIPPET_KIND}
+              <CodeSnippetCard
+                event={entry.event}
+                relays={getSnippetShareRelays(entry.event)}
+                labels={entry.labels} />
+            {:else}
+              <div class="flex flex-col gap-1">
+                {#if entry.labels.length > 0}
+                  <div class="flex items-center gap-1.5 px-1">
+                    {#each entry.labels as label (label)}
+                      <span
+                        class={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                          label === "Community"
+                            ? "border-primary/30 bg-primary/10 text-primary"
+                            : "border-border bg-muted/60 text-muted-foreground"
+                        }`}>
+                        {label}
+                      </span>
+                    {/each}
+                  </div>
+                {/if}
+                <EventRenderer
+                  event={entry.event as any}
+                  relays={getSnippetShareRelays(entry.event)} />
+              </div>
+            {/if}
           {/each}
         </div>
       {/if}
@@ -4422,57 +4610,39 @@
           </div>
         </div>
       {/if}
-      {#if activeMode === "community" && !selectedCommunityPubkey}
+      {#if !$pubkey && !selectedCommunityPubkey && !hasRepoSearchInput}
         <div
           class="mx-auto max-w-xl rounded-lg border border-border bg-card p-6 text-center text-sm text-muted-foreground">
           {#if communityOptionsLoading}
             <Spinner loading>Looking for your communities...</Spinner>
           {:else}
-            <strong class="block text-base text-foreground">
-              {repoViewCommunityOptions.length === 0 ? "No communities yet" : "Choose a community"}
-            </strong>
+            <strong class="block text-base text-foreground">No repositories loaded</strong>
             <p class="mx-auto mt-2 max-w-md">
-              {repoViewCommunityOptions.length === 0
-                ? "Join or create a community to view curated repositories."
-                : "Select a community above to view its curated repositories."}
+              Sign in or join a community to see your personal and community repositories.
             </p>
-            {#if repoViewCommunityOptions.length === 0}
-              <div class="mt-4 flex flex-col justify-center gap-2 sm:flex-row">
-                <Button class="btn btn-primary btn-sm" onclick={openExploreCommunities}>
-                  Explore communities
-                </Button>
-                <Button class="btn btn-outline btn-sm" onclick={openCreateCommunity}>
-                  Create community
-                </Button>
-              </div>
-            {/if}
+            <div class="mt-4 flex flex-col justify-center gap-2 sm:flex-row">
+              <Button class="btn btn-primary btn-sm" onclick={openExploreCommunities}>
+                Explore communities
+              </Button>
+              <Button class="btn btn-outline btn-sm" onclick={openCreateCommunity}>
+                Create community
+              </Button>
+            </div>
           {/if}
         </div>
       {:else if repoListLoading}
         <p class="flex h-10 items-center justify-center py-20">
-          <Spinner loading={repoListLoading}>
-            {activeMode === "community"
-              ? "Looking for community Git repos..."
-              : "Looking for Your Git Repos..."}
-          </Spinner>
+          <Spinner loading={repoListLoading}>Looking for Git repositories...</Spinner>
         </p>
       {:else if canShowRepoEmpty}
         <p class="mx-auto max-w-full break-words px-4 py-20 text-center text-muted-foreground">
           {#if searchQuery.trim()}
             No repositories found matching
             <span class="inline max-w-full break-all">"{searchQuery}"</span>.
-          {:else if !$pubkey && activeMode === "personal"}
-            Sign in to view your repositories.
-          {:else if activeMode === "community" && !selectedCommunityPubkey}
-            Select a community to view curated repositories.
           {:else if activeTab === "my-repos"}
-            {activeMode === "community"
-              ? "No repositories are bound to this community yet."
-              : "You haven't created any repositories yet."}
+            No community or personal repositories found yet.
           {:else}
-            {activeMode === "community"
-              ? "No community-curated starred repositories found."
-              : "No starred repositories found."}
+            No community or personal starred repositories found yet.
           {/if}
         </p>
       {:else if hasRenderedRepoCardsForCurrentScope}
@@ -4484,6 +4654,7 @@
             {@const g = model.card}
             {@const cardProfileRelays = getRepoCardProfileRelays(model)}
             {@const communityStargazers = getCommunityRepoStargazerPubkeys(model)}
+            {@const repoCardLabels = getRepoCollectionLabels(model.address)}
             {@const repoCardMaintainers = model.maintainers}
             {@const repoCardVerifiedMaintainers = getRepoCardVerifiedMaintainers(model)}
             {@const repoCardNavigationKey = g.first
@@ -4519,6 +4690,7 @@
                   {url}
                   event={g.first as any}
                   profileRelays={cardProfileRelays}
+                  collectionLabels={repoCardLabels}
                   tabbable={false}
                   showCollectionButton={shouldShowRepoCardBookmark(
                     g.first as RepoAnnouncementEvent,

@@ -1878,7 +1878,7 @@
                             >
                               <span
                                 class="block cursor-pointer"
-                                style="touch-action: none;"
+                                style="touch-action: pan-x pan-y;"
                                 id={diffAnchors[currentFilePath] && leftLine
                                   ? `diff-${diffAnchors[currentFilePath]}L${leftLine}`
                                   : undefined}
@@ -1896,7 +1896,7 @@
                             >
                               <span
                                 class="block cursor-pointer"
-                                style="touch-action: none;"
+                                style="touch-action: pan-x pan-y;"
                                 id={diffAnchors[currentFilePath] && rightLine
                                   ? `diff-${diffAnchors[currentFilePath]}R${rightLine}`
                                   : undefined}
@@ -2259,6 +2259,15 @@
 </div>
 
 <style>
+  :global(.git-diff-view) {
+    overflow-x: auto;
+    overflow-y: hidden;
+    touch-action: pan-x pan-y;
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
   pre {
     margin: 0;
     font-family:

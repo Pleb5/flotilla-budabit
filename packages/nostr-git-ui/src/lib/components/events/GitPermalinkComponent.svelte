@@ -433,7 +433,7 @@
 
     {#if contentPreview}
       <div
-        class="permalink-snippet mt-3 max-w-full overflow-x-auto rounded border border-border/60"
+        class="permalink-snippet mt-3 max-w-full overflow-x-auto overflow-y-hidden rounded border border-border/60"
       >
         {#if isDiff && highlightedDiffLines.length > 0}
           <div class="snippet-lines">
@@ -493,6 +493,10 @@
 
   .permalink-snippet {
     background: hsl(var(--ng-background));
+    overflow-y: hidden;
+    touch-action: pan-x pan-y;
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
     -webkit-overflow-scrolling: touch;
   }
 

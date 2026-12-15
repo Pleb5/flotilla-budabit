@@ -972,8 +972,9 @@
 {#if hunks.length === 0}
   <div class="p-4 text-center text-muted-foreground">No changes to display</div>
 {:else}
+  <div class="split-diff-scroll max-w-full overflow-x-auto overflow-y-hidden rounded-md border border-border">
   <div
-    class="split-diff-view min-w-fit rounded-md border border-border relative"
+    class="split-diff-view min-w-fit relative"
     class:select-none={isPointerSelecting || isTouchSelecting}
     bind:this={diffContainer}
     id={diffAnchor ? `diff-${diffAnchor}` : undefined}
@@ -1032,7 +1033,7 @@
               >
                 <span
                   class="block cursor-pointer"
-                  style="touch-action: none;"
+                  style="touch-action: pan-x pan-y;"
                   id={diffAnchor && line.oldLineNum
                     ? `diff-${diffAnchor}L${line.oldLineNum}`
                     : undefined}
@@ -1051,7 +1052,7 @@
               >
                 <span
                   class="block cursor-pointer"
-                  style="touch-action: none;"
+                  style="touch-action: pan-x pan-y;"
                   id={diffAnchor && line.newLineNum
                     ? `diff-${diffAnchor}R${line.newLineNum}`
                     : undefined}
@@ -1112,9 +1113,17 @@
       </div>
     {/if}
   </div>
+  </div>
 {/if}
 
 <style>
+  .split-diff-scroll {
+    touch-action: pan-x pan-y;
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
   /* Ensure code content doesn't break layout */
   pre {
     margin: 0;

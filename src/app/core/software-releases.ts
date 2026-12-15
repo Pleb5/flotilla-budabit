@@ -18,6 +18,10 @@ import {
   parseAsset,
 } from "../../../packages/budabit-releases-extension/packages/iframe-app/src/lib/releases"
 import {safeAssetUrl} from "../../../packages/budabit-releases-extension/packages/iframe-app/src/lib/binary"
+export {
+  AssetVerificationError,
+  downloadVerifiedAsset,
+} from "../../../packages/budabit-releases-extension/packages/iframe-app/src/lib/binary"
 import type {
   SoftwareApplication,
   SoftwareAsset,

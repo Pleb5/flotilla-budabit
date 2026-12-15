@@ -1,6 +1,7 @@
-// Permalink (kind 1623) types for referencing immutable file ranges in a repo
+// Permalink (kind 1623) and NIP-C0 Code Snippet (kind 1337) types
 
 export const GIT_PERMALINK = 1623 as const
+export const GIT_CODE_SNIPPET = 1337 as const
 
 // Raw nostr event for permalink publishing
 export type PermalinkEvent = {

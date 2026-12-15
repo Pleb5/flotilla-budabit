@@ -1,6 +1,10 @@
 <style>
   /* Snippet line layout */
   .permalink-preview {
+    overflow-y: hidden;
+    touch-action: pan-x pan-y;
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
     -webkit-overflow-scrolling: touch;
   }
 
@@ -94,12 +98,13 @@
   import TradeEventCard from "@app/components/TradeEventCard.svelte"
   import {isTradeEventKind} from "@app/util/trade-events"
   import ArticleCard from "@app/components/ArticleCard.svelte"
+  import CodeSnippetCard from "@app/components/CodeSnippetCard.svelte"
   import {isArticleKind} from "@app/util/articles"
   import NoteContentMinimal from "@app/components/NoteContentMinimal.svelte"
   import ProfileLink from "@app/components/ProfileLink.svelte"
   import ModeratedContent from "@app/components/community/ModeratedContent.svelte"
   import {deriveEvent, entityLink} from "@app/core/state"
-  import {SMART_WIDGET_KIND} from "@app/core/community-feeds"
+  import {CODE_SNIPPET_KIND, SMART_WIDGET_KIND} from "@app/core/community-feeds"
   import {installWidgetFromEvent} from "@app/core/commands"
   import {activeCommunityReportState} from "@app/core/community-state"
   import {getPreferredRepoPublicationAddress} from "@app/core/repo-publication"
@@ -765,6 +770,10 @@
   <div class="my-2 block w-full max-w-full text-left">
     <ModeratedContent reason={censorReason} compact />
   </div>
+{:else if $quote && $quote.kind === CODE_SNIPPET_KIND}
+  <div class="my-2 block w-full min-w-0 max-w-full text-left">
+    <CodeSnippetCard event={$quote} relays={mergedRelays} />
+  </div>
 {:else if $quote && $quote.kind === 1623}
   {@const permalinkHref = buildPermalinkHref($quote, mergedRelays, diffHash)}
   {@const displayRepo = getDisplayRepo($quote)}
@@ -865,7 +874,7 @@
           highlightLanguage,
         )}
         <div
-          class="permalink-preview mt-3 max-w-full overflow-x-auto rounded border border-border/40 bg-muted/30">
+          class="permalink-preview mt-3 max-w-full overflow-x-auto overflow-y-hidden rounded border border-border/40 bg-muted/30">
           {#if isDiff && diffLines.length > 0}
             <div class="cq-snippet-lines">
               {#each diffLines as line, index}<div

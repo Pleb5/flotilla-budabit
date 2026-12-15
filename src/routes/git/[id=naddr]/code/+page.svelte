@@ -15,14 +15,15 @@
   import {notifyCorsProxyIssue} from "@app/util/git-cors-proxy"
   import {makeEventShareEntityForEvent} from "@app/util/event-share"
   import {createSearch, profilesByPubkey, pubkey} from "@welshman/app"
-  import {getContext, hasContext} from "svelte"
+  import {getContext, hasContext, setContext} from "svelte"
   import {REPO_CLONE_URLS_KEY, REPO_KEY} from "@app/core/git-state"
   import {readable, type Readable} from "svelte/store"
   import type {Repo} from "@nostr-git/ui"
   import {page} from "$app/stores"
   import RepoCollectModal from "@app/components/RepoCollectModal.svelte"
+  import CreateSnippetModal from "@app/components/CreateSnippetModal.svelte"
   import {clearModals, pushModal} from "@app/util/modal"
-  import {activeUserCommunityRefs} from "@app/core/community-state"
+  import {activeExactCommunityPointer, activeUserCommunityRefs} from "@app/core/community-state"
   import {
     COMMUNITY_WRITE_TARGETS,
     communityWritableSectionsSupportTarget,
@@ -31,6 +32,11 @@
     publishPermalinkToDestinations,
     type PublicationDestinationSelection,
   } from "@app/util/permalink-publishing"
+  import {
+    CREATE_CODE_SNIPPET_CONTEXT_KEY,
+    publishCodeSnippetToDestinations,
+    type CodeSnippetDraft,
+  } from "@app/util/code-snippets"
   import {isCurrentCodeRead, shouldRestartCodeSnapshot} from "./code-read-state"
 
   const repoClass = getContext<Repo>(REPO_KEY)
@@ -275,6 +281,31 @@
         relays: ref.definition.relays,
       })),
   )
+
+  const snippetCommunityOptions = $derived.by((): RepoCommunityOption[] =>
+    $activeUserCommunityRefs
+      .filter(ref =>
+        communityWritableSectionsSupportTarget({
+          definition: ref.definition,
+          writableSections: ref.writableSections,
+          target: COMMUNITY_WRITE_TARGETS.snippet,
+        }),
+      )
+      .map(ref => ({
+        ownerPubkey: ref.definition.ownerPubkey,
+        address: ref.community.address,
+        communityId: ref.community.communityId,
+        label: getCommunityOptionLabel(ref.definition.ownerPubkey),
+        relays: ref.definition.relays,
+      })),
+  )
+
+  const defaultSnippetCommunityAddress = $derived.by(() => {
+    const activeAddress = $activeExactCommunityPointer?.address || ""
+    return snippetCommunityOptions.some(option => option.address === activeAddress)
+      ? activeAddress
+      : ""
+  })
 
   const updateQueryParams = ({dir, file}: {dir?: string; file?: string}) => {
     const next = new URL($page.url)
@@ -666,6 +697,68 @@
       })
     })
   }
+  const createCodeSnippet = async (draft: CodeSnippetDraft) => {
+    if (!$pubkey) {
+      pushToast({message: "Sign in to publish snippets", theme: "warning"})
+      return false
+    }
+
+    return new Promise<boolean>(resolve => {
+      pushModal(CreateSnippetModal, {
+        draft,
+        communityOptions: snippetCommunityOptions,
+        defaultPersonal: true,
+        defaultCommunityAddress: defaultSnippetCommunityAddress,
+        onCancel: () => {
+          clearModals()
+          resolve(false)
+        },
+        onSubmit: async ({
+          draft: finalDraft,
+          selection,
+        }: {
+          draft: CodeSnippetDraft
+          selection: PublicationDestinationSelection
+        }) => {
+          try {
+            const published = publishCodeSnippetToDestinations({
+              draft: finalDraft,
+              relays: repoClass.relays,
+              repoAddress: repoClass.address || finalDraft.repoAddress,
+              communityOptions: snippetCommunityOptions,
+              selection,
+            })
+            clearModals()
+
+            if (!published) {
+              pushToast({message: "No snippet was published", theme: "warning"})
+              resolve(false)
+              return
+            }
+
+            const nevent = makeEventShareEntityForEvent(published.event, {
+              relays: published.relays,
+            })
+            if (navigator.clipboard) {
+              await navigator.clipboard.writeText(nevent).catch(() => undefined)
+            }
+            pushToast({message: "Snippet published and link copied."})
+            resolve(true)
+          } catch (error) {
+            clearModals()
+            console.error("Failed to publish snippet", error)
+            pushToast({
+              message: error instanceof Error ? error.message : "Failed to publish snippet",
+              theme: "error",
+            })
+            resolve(false)
+          }
+        },
+      })
+    })
+  }
+
+  setContext(CREATE_CODE_SNIPPET_CONTEXT_KEY, createCodeSnippet)
 </script>
 
 <svelte:head>
