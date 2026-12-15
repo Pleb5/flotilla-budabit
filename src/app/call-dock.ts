@@ -33,7 +33,6 @@ export type DockedCall = {
   host: string
   room: string
   title?: string
-  authTicket?: string
   allow: string
   communityAddress: string
   pubkey: string
@@ -66,6 +65,18 @@ let runtimeContext: CommunityWidgetRuntimeContext | undefined
 let callFrameWindow: Window | null = null
 let nextCallId = 0
 
+/**
+ * Join tickets are single use. A ticket is delivered to one call document only:
+ * on that document's `load` and/or its `budabit-community-call:ready` message.
+ * Once the frame has signalled ready after delivery, or loads again (reload),
+ * the ticket is spent and never re-sent. A fresh ticket arrives when the widget
+ * joins the same call again (`ui:openEmbeddedFrame` with a new `authTicket`).
+ */
+type PendingTicket = {value: string; postedOnLoad: boolean}
+
+let pendingTicket: PendingTicket | undefined
+let frameReady = false
+
 export const getCallKey = (url: string) => {
   const parsed = new URL(url)
   const room = parsed.searchParams.get("room") || parsed.pathname
@@ -78,22 +89,43 @@ const getRoom = (url: string) => {
   return parsed.searchParams.get("room") || ""
 }
 
-export const setDockedCallFrameWindow = (frameWindow: Window | null) => {
-  callFrameWindow = frameWindow
-}
-
-export const postDockedCallAuthTicket = () => {
+const postTicket = (value: string) => {
   const call = get(dockedCall)
-  if (!call?.authTicket || !callFrameWindow) return
+  if (!call || !callFrameWindow) return false
 
   try {
     callFrameWindow.postMessage(
-      {type: "budabit-community-call:authTicket", joinTicket: call.authTicket},
+      {type: "budabit-community-call:authTicket", joinTicket: value},
       call.origin,
     )
+    return true
   } catch {
     // Ignore postMessage failures if the call frame navigated away.
+    return false
   }
+}
+
+/** The call iframe fired `load`. A second load means a reload: never replay. */
+export const handleDockedCallFrameLoad = (frameWindow: Window | null) => {
+  callFrameWindow = frameWindow
+  frameReady = false
+  if (!pendingTicket) return
+
+  if (pendingTicket.postedOnLoad) {
+    pendingTicket = undefined
+    return
+  }
+
+  if (postTicket(pendingTicket.value)) pendingTicket.postedOnLoad = true
+}
+
+/** The call document is listening for its ticket; deliver it once, then forget it. */
+export const handleDockedCallFrameReady = (frameWindow: Window | null) => {
+  callFrameWindow = frameWindow
+  frameReady = true
+  if (!pendingTicket) return
+
+  if (postTicket(pendingTicket.value)) pendingTicket = undefined
 }
 
 export const closeDockedCall = (reason: DockedCallCloseReason = "host", notifyOwner = true) => {
@@ -104,6 +136,8 @@ export const closeDockedCall = (reason: DockedCallCloseReason = "host", notifyOw
   owner = undefined
   runtimeContext = undefined
   callFrameWindow = null
+  pendingTicket = undefined
+  frameReady = false
   dockedCall.set(undefined)
   if (notifyOwner) currentOwner?.notifyClosed(reason)
 }
@@ -128,12 +162,13 @@ export const openDockedCall = ({
     // Keep the existing iframe instead of joining a second time.
     owner = {id: ownerId, notifyClosed}
     if (nextRuntimeContext) runtimeContext = nextRuntimeContext
-    dockedCall.set({
-      ...current,
-      title: request.title || current.title,
-      authTicket: request.authTicket || current.authTicket,
-      expanded: true,
-    })
+    dockedCall.set({...current, title: request.title || current.title, expanded: true})
+    if (request.authTicket) {
+      // A fresh ticket for the already-running call document: deliver it now if
+      // that document is listening, otherwise on its next load/ready.
+      pendingTicket = {value: request.authTicket, postedOnLoad: false}
+      if (frameReady && postTicket(request.authTicket)) pendingTicket = undefined
+    }
     return
   }
 
@@ -141,6 +176,9 @@ export const openDockedCall = ({
 
   owner = {id: ownerId, notifyClosed}
   runtimeContext = nextRuntimeContext
+  callFrameWindow = null
+  frameReady = false
+  pendingTicket = request.authTicket ? {value: request.authTicket, postedOnLoad: false} : undefined
   nextCallId += 1
   dockedCall.set({
     id: `call-${Date.now()}-${nextCallId}`,
@@ -150,7 +188,6 @@ export const openDockedCall = ({
     host: parsed.host,
     room: getRoom(request.url),
     title: request.title,
-    authTicket: request.authTicket,
     allow,
     communityAddress,
     pubkey,

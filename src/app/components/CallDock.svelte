@@ -6,9 +6,9 @@
     checkDockedCallEnded,
     closeDockedCall,
     dockedCall,
-    postDockedCallAuthTicket,
+    handleDockedCallFrameLoad,
+    handleDockedCallFrameReady,
     setDockedCallExpanded,
-    setDockedCallFrameWindow,
   } from "@app/call-dock"
   import {pushToast} from "@app/util/toast"
 
@@ -40,10 +40,7 @@
     }
   }
 
-  const onFrameLoad = () => {
-    setDockedCallFrameWindow(iframeRef?.contentWindow || null)
-    postDockedCallAuthTicket()
-  }
+  const onFrameLoad = () => handleDockedCallFrameLoad(iframeRef?.contentWindow || null)
 
   const handleMessage = (event: MessageEvent) => {
     const current = $dockedCall
@@ -51,8 +48,7 @@
     if (event.source !== iframeRef.contentWindow || event.origin !== current.origin) return
 
     if (event.data?.type === "budabit-community-call:ready") {
-      setDockedCallFrameWindow(iframeRef.contentWindow)
-      postDockedCallAuthTicket()
+      handleDockedCallFrameReady(iframeRef.contentWindow)
     } else if (event.data?.type === "budabit-community-call:left") {
       closeDockedCall("host")
     }
