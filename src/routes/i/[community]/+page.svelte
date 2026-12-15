@@ -15,6 +15,7 @@
   import ProfileCircle from "@app/components/ProfileCircle.svelte"
   import ProfileName from "@app/components/ProfileName.svelte"
   import InviteOnboardingAuth from "@app/components/community/InviteOnboardingAuth.svelte"
+  import CommunitySectionJoinForm from "@app/components/community/CommunitySectionJoinForm.svelte"
   import {
     getCommunityMemberRole,
     parseCommunityInviteParams,
@@ -321,12 +322,16 @@
               {communityName}
               onSignupStart={() => (signupHoldingView = true)}
               onSignupComplete={() => (signupHoldingView = false)} />
-          {:else if bootstrapReady && targetSection}
-            <section class="card2 bg-alt p-4 shadow-md sm:p-6">
-              <p class="text-sm opacity-75">
-                Signed in. Ready to apply for <strong>{targetSection.name}</strong>.
-              </p>
+          {:else if !bootstrapReady}
+            <section class="card2 bg-alt flex items-center justify-center p-6 shadow-md">
+              <Spinner loading>Loading application form...</Spinner>
             </section>
+          {:else if targetSection}
+            <CommunitySectionJoinForm
+              {definition}
+              sectionName={targetSection.name}
+              inviterPubkey={parsedInvite.inviterPubkey}
+              {profileRelays} />
           {/if}
         {/if}
       {/if}

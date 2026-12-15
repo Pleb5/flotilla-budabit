@@ -16,6 +16,7 @@ import {
 } from "@app/core/community"
 
 export const COMMUNITY_FORM_REVIEW_KIND = 7
+export const ADMISSION_INVITER_MARKER = "inviter"
 
 export type CommunityFormOption = {
   id: string
@@ -94,6 +95,7 @@ export type CommunityFormResponse = {
   formAddress: string
   values: Record<string, string>
   responses: CommunityFormResponseValue[]
+  inviterPubkey?: string
 }
 
 export type CommunityFormReviewStatus = "granted" | "rejected"
@@ -497,6 +499,11 @@ export const selectActiveAdmissionForm = ({
   return selected
 }
 
+export const parseAdmissionResponseInviter = (tags: string[][]) => {
+  const tag = tags.find(item => item[0] === "p" && item[3] === ADMISSION_INVITER_MARKER)
+  return tag ? parseOwnerPubkey(tag[1] || "") : undefined
+}
+
 export const parseAdmissionResponse = (event: TrustedEvent): CommunityFormResponse | undefined => {
   if (event.kind !== FORM_RESPONSE_KIND) return undefined
 
@@ -526,7 +533,16 @@ export const parseAdmissionResponse = (event: TrustedEvent): CommunityFormRespon
     responses.push({fieldId, value, metadata: safeJsonObject(tag[3])})
   }
 
-  return {event, community, formAddress, values, responses}
+  const inviterPubkey = parseAdmissionResponseInviter(event.tags)
+
+  return {
+    event,
+    community,
+    formAddress,
+    values,
+    responses,
+    ...(inviterPubkey ? {inviterPubkey} : {}),
+  }
 }
 
 export const getAdmissionResponseDisplayValue = (
@@ -565,13 +581,18 @@ export const makeAdmissionResponse = ({
   formAddress,
   values,
   metadata,
+  inviterPubkey,
 }: {
   community: CommunityPointer
   formAddress: string
   values: Record<string, string | string[]>
   metadata?: Record<string, Record<string, unknown>>
+  inviterPubkey?: string
 }): EventContent & {kind: typeof FORM_RESPONSE_KIND} => {
   if (!parseAdmissionFormAddress(formAddress)) throw new Error("Invalid admission form address.")
+  const normalizedInviter = inviterPubkey
+    ? parseOwnerPubkey(normalizePubkey(inviterPubkey))
+    : undefined
 
   return {
     kind: FORM_RESPONSE_KIND,
@@ -579,6 +600,7 @@ export const makeAdmissionResponse = ({
     tags: [
       ...makeCommunityAuthorityTags(community, community.relayHints[0], [
         ["a", formAddress, "", "form"],
+        ...(normalizedInviter ? [["p", normalizedInviter, "", ADMISSION_INVITER_MARKER]] : []),
         ...Object.entries(values).map(([fieldId, value]) => [
           "response",
           fieldId,
