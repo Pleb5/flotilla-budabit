@@ -36,6 +36,8 @@
       pathname === "/git" ||
       pathname.startsWith("/git/") ||
       pathname === "/settings/about" ||
+      pathname === "/i" ||
+      pathname.startsWith("/i/") ||
       isGuestCommunityRoute ||
       routeId === "/[bech32]"
     )
