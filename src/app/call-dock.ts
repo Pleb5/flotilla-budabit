@@ -23,6 +23,13 @@ export const CALL_CONFIG_KEY = "active-call"
 
 export type DockedCallCloseReason = "user" | "host"
 
+/**
+ * checking: asking other tabs whether they already hold this call;
+ * conflict: another tab of this origin holds it, offer "Move call here";
+ * active: this tab renders the call frame.
+ */
+export type DockedCallStatus = "checking" | "conflict" | "active"
+
 export type DockedCall = {
   /** Unique per opened call frame. */
   id: string
@@ -39,6 +46,7 @@ export type DockedCall = {
   widgetLineId: string
   widget: SmartWidgetEvent
   expanded: boolean
+  status: DockedCallStatus
 }
 
 type DockedCallOwner = {
@@ -76,6 +84,113 @@ type PendingTicket = {value: string; postedOnLoad: boolean}
 
 let pendingTicket: PendingTicket | undefined
 let frameReady = false
+
+/**
+ * Duplicate-tab guard. The host runs on its real origin (unlike the opaque
+ * srcdoc widget), so tabs coordinate here: a tab about to join a call asks the
+ * others whether they hold it; a holder answers, and "Move call here" asks it
+ * to release the call before this tab joins.
+ */
+const TAB_CHANNEL_NAME = "budabit-call-dock"
+const TAB_PROBE_TIMEOUT_MS = 350
+const TAB_RELEASE_DELAY_MS = 600
+
+type TabMessage =
+  | {type: "probe"; key: string; nonce: string}
+  | {type: "held"; key: string; nonce: string}
+  | {type: "release"; key: string}
+
+const randomId = () => Math.random().toString(36).slice(2)
+
+let tabChannel: BroadcastChannel | undefined
+let probeNonce = ""
+let statusTimer: ReturnType<typeof setTimeout> | undefined
+
+const clearStatusTimer = () => {
+  if (statusTimer) clearTimeout(statusTimer)
+  statusTimer = undefined
+}
+
+const setStatus = (callId: string, status: DockedCallStatus) => {
+  dockedCall.update(call => (call && call.id === callId ? {...call, status} : call))
+}
+
+const postTabMessage = (message: TabMessage) => {
+  try {
+    getTabChannel()?.postMessage(message)
+  } catch {
+    // Ignore channel failures; the guard is best effort.
+  }
+}
+
+const handleTabMessage = (event: MessageEvent<TabMessage>) => {
+  const message = event.data
+  const call = get(dockedCall)
+  if (!message || typeof message !== "object" || !call || message.key !== call.key) return
+
+  if (message.type === "probe" && call.status === "active") {
+    postTabMessage({type: "held", key: call.key, nonce: message.nonce})
+  } else if (
+    message.type === "held" &&
+    call.status === "checking" &&
+    message.nonce === probeNonce
+  ) {
+    clearStatusTimer()
+    setStatus(call.id, "conflict")
+  } else if (message.type === "release" && call.status === "active") {
+    closeDockedCall("host")
+    onCallMovedToAnotherTab?.()
+  }
+}
+
+function getTabChannel() {
+  if (tabChannel || typeof BroadcastChannel === "undefined") return tabChannel
+
+  try {
+    tabChannel = new BroadcastChannel(TAB_CHANNEL_NAME)
+    tabChannel.addEventListener("message", handleTabMessage)
+  } catch {
+    tabChannel = undefined
+  }
+
+  return tabChannel
+}
+
+let onCallMovedToAnotherTab: (() => void) | undefined
+
+export const setCallMovedToAnotherTabHandler = (handler: (() => void) | undefined) => {
+  onCallMovedToAnotherTab = handler
+}
+
+const checkOtherTabs = (callId: string, key: string) => {
+  clearStatusTimer()
+  if (!getTabChannel()) {
+    setStatus(callId, "active")
+    return
+  }
+
+  probeNonce = randomId()
+  postTabMessage({type: "probe", key, nonce: probeNonce})
+  statusTimer = setTimeout(() => {
+    statusTimer = undefined
+    if (get(dockedCall)?.status === "checking") setStatus(callId, "active")
+  }, TAB_PROBE_TIMEOUT_MS)
+}
+
+/** Ask the other tab to leave this call, then join it here. */
+export const moveDockedCallHere = () => {
+  const call = get(dockedCall)
+  if (!call || call.status !== "conflict") return
+
+  clearStatusTimer()
+  probeNonce = ""
+  setStatus(call.id, "checking")
+  postTabMessage({type: "release", key: call.key})
+  statusTimer = setTimeout(() => {
+    statusTimer = undefined
+    if (get(dockedCall)?.id === call.id) setStatus(call.id, "active")
+  }, TAB_RELEASE_DELAY_MS)
+}
 
 export const getCallKey = (url: string) => {
   const parsed = new URL(url)
@@ -138,6 +253,8 @@ export const closeDockedCall = (reason: DockedCallCloseReason = "host", notifyOw
   callFrameWindow = null
   pendingTicket = undefined
   frameReady = false
+  probeNonce = ""
+  clearStatusTimer()
   dockedCall.set(undefined)
   if (notifyOwner) currentOwner?.notifyClosed(reason)
 }
@@ -180,8 +297,9 @@ export const openDockedCall = ({
   frameReady = false
   pendingTicket = request.authTicket ? {value: request.authTicket, postedOnLoad: false} : undefined
   nextCallId += 1
+  const id = `call-${Date.now()}-${nextCallId}`
   dockedCall.set({
-    id: `call-${Date.now()}-${nextCallId}`,
+    id,
     key,
     url: request.url,
     origin: parsed.origin,
@@ -194,7 +312,9 @@ export const openDockedCall = ({
     widgetLineId,
     widget,
     expanded: true,
+    status: "checking",
   })
+  checkOtherTabs(id, key)
 }
 
 /** A widget asked to close its call frame. Ignore stale requests from other frames. */

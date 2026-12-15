@@ -8,6 +8,8 @@
     dockedCall,
     handleDockedCallFrameLoad,
     handleDockedCallFrameReady,
+    moveDockedCallHere,
+    setCallMovedToAnotherTabHandler,
     setDockedCallExpanded,
   } from "@app/call-dock"
   import {pushToast} from "@app/util/toast"
@@ -104,7 +106,13 @@
 
   onMount(() => {
     window.addEventListener("message", handleMessage)
-    return () => window.removeEventListener("message", handleMessage)
+    setCallMovedToAnotherTabHandler(() =>
+      pushToast({message: "The community call moved to another tab."}),
+    )
+    return () => {
+      window.removeEventListener("message", handleMessage)
+      setCallMovedToAnotherTabHandler(undefined)
+    }
   })
 </script>
 
@@ -150,18 +158,35 @@
     {#if fullscreenError}
       <div class="bg-warning/20 px-3 py-1 text-xs text-warning-content">{fullscreenError}</div>
     {/if}
-    {#key call.id}
-      <!-- One iframe per joined call; minimising only resizes it, so media keeps running. -->
-      <iframe
-        bind:this={iframeRef}
-        src={call.url}
-        title={call.title || call.host}
-        allow={call.allow}
-        allowfullscreen
-        referrerpolicy="no-referrer"
-        onload={onFrameLoad}
-        class={expanded ? "min-h-0 w-full flex-1 border-0 bg-black" : "w-full border-0 bg-black"}
-        style={expanded ? "" : "height: 162px;"}></iframe>
-    {/key}
+    {#if call.status === "conflict"}
+      <div class="flex flex-col gap-3 p-4 text-sm" role="alert">
+        <p>This call is already open in another tab of this browser.</p>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" class="btn btn-primary btn-sm" onclick={moveDockedCallHere}>
+            Move call here
+          </button>
+          <button type="button" class="btn btn-sm" onclick={leave}>Cancel</button>
+        </div>
+      </div>
+    {:else if call.status === "checking"}
+      <div class="flex items-center gap-2 p-4 text-sm" role="status">
+        <span class="loading loading-spinner loading-sm" aria-hidden="true"></span>
+        Joining call…
+      </div>
+    {:else}
+      {#key call.id}
+        <!-- One iframe per joined call; minimising only resizes it, so media keeps running. -->
+        <iframe
+          bind:this={iframeRef}
+          src={call.url}
+          title={call.title || call.host}
+          allow={call.allow}
+          allowfullscreen
+          referrerpolicy="no-referrer"
+          onload={onFrameLoad}
+          class={expanded ? "min-h-0 w-full flex-1 border-0 bg-black" : "w-full border-0 bg-black"}
+          style={expanded ? "" : "height: 162px;"}></iframe>
+      {/key}
+    {/if}
   </div>
 {/if}
