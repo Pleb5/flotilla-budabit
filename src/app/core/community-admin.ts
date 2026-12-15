@@ -399,7 +399,36 @@ export const addPubkeyToCommunityProfileList = ({
   profileList: CommunityDefinitionProfileListRef
   event?: TrustedEvent
   pubkey: string
-}) => makeCommunityProfileList({profileList, pubkeys: [...getProfileListPubkeys(event), pubkey]})
+}): EventContent & {kind: typeof PROFILE_LIST_KIND} => {
+  const ref = parseAddressRef(profileList.address)
+  if (ref?.kind !== PROFILE_LIST_KIND) throw new Error("Invalid community profile list address.")
+
+  const normalized = normalizePubkey(pubkey)
+  if (!event) {
+    return makeCommunityProfileList({profileList, pubkeys: normalized ? [normalized] : []})
+  }
+
+  const tags: string[][] = [["d", ref.identifier]]
+  let hasTarget = false
+
+  for (const tag of event.tags || []) {
+    if (tag[0] === "d") continue
+    if (tag[0] === "p" && normalizePubkey(tag[1] || "") === normalized) {
+      hasTarget = true
+    }
+    tags.push([...tag])
+  }
+
+  if (normalized && !hasTarget) {
+    tags.push(["p", normalized])
+  }
+
+  return {
+    kind: PROFILE_LIST_KIND,
+    content: event.content ?? "",
+    tags,
+  }
+}
 
 export const removePubkeyFromCommunityProfileList = ({
   profileList,

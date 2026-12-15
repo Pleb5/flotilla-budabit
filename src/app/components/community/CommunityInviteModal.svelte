@@ -318,6 +318,7 @@
     const targetPubkey = resolvedDirectPubkey
     const targetSection = selectedSectionName
     const targetUrl = inviteUrl
+    const targetProfileListEvents = effectiveProfileListEvents
     const targetReportState = effectiveReportState
     const targetSelectionKey = directGrantSelectionKey
 
@@ -334,6 +335,7 @@
         actorPubkey: $pubkey,
         targetPubkey,
         sectionName: targetSection,
+        profileListEvents: targetProfileListEvents,
         reportState: targetReportState,
         onStatus: message => (directGrantStatus = message),
       })

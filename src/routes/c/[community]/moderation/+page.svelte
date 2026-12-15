@@ -27,7 +27,7 @@
   import {
     makeCommunityRevokeEvent,
   } from "@app/core/community-admin"
-  import {prepareCommunitySectionGrantPlan} from "@app/core/community-direct-grant"
+  import {grantCommunitySectionMemberDirectly} from "@app/core/community-direct-grant"
   import {getCommunityMemberRole} from "@app/core/community-invite"
   import {
     activeCommunityAdmissionForms,
@@ -924,20 +924,23 @@
 
     if (decision === "granted") {
       try {
-        const plan = await prepareCommunitySectionGrantPlan({
+        await grantCommunitySectionMemberDirectly({
           definition: $activeExactCommunityDefinition,
           actorPubkey: $pubkey || "",
           targetPubkey: applicant,
           sectionName: application.sectionName,
+          profileListEvents: $activeCommunityProfileListEvents,
           reportState: $activeCommunityReportState,
           onStatus: message => publishStatus.set(message),
         })
-        events.push(...plan.events)
       } catch (error) {
         publishStatus.set("")
         pushToast({
           theme: "error",
-          message: error instanceof Error ? error.message : "No membership list is available for this section.",
+          message:
+            error instanceof Error
+              ? error.message
+              : "No membership list is available for this section.",
         })
         return false
       }
