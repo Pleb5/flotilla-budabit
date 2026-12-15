@@ -859,11 +859,10 @@
     lastEmbeddedCommunityAddress = address
   })
 
-  $effect(() => {
-    if (!surfaceVisible && embeddedFrame) {
-      closeEmbeddedFrame(true, "host")
-    }
-  })
+  // A community context-version bump (member list, report, relay or readiness change)
+  // makes widget visibility "pending" until the widget re-reports. That is not a
+  // reason to end a joined call: the call frame closes only on Leave, the call's
+  // own `left` message, a widget close request, or a community/account change.
 
   $effect(() => {
     const key = getCommunityContextKey()
@@ -989,7 +988,7 @@
         onerror={onIframeError}></iframe>
     {/if}
   </div>
-  {#if embeddedFrame && surfaceVisible}
+  {#if embeddedFrame}
     <div
       bind:this={embeddedContainerRef}
       data-widget-embedded-surface="true"
