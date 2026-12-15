@@ -316,6 +316,13 @@ export type WidgetEmbeddedFrameRequest = {
   authTicket?: string
 }
 
+export type WidgetEmbeddedFrameCloseRequest = {
+  /** A moderator pressed End: end the embedded call server-side before closing. */
+  endCall?: boolean
+  room?: string
+  startedAt?: number
+}
+
 export type WidgetFrameState = {
   visibility: WidgetVisibility
   loaded: boolean
@@ -337,7 +344,7 @@ export type LoadedWidgetExtension = {
   onResizeRequest?: (request: WidgetResizeRequest) => void
   onVisibilityRequest?: (request: WidgetVisibilityRequest) => void
   onOpenEmbeddedFrame?: (request: WidgetEmbeddedFrameRequest) => void
-  onCloseEmbeddedFrame?: () => void
+  onCloseEmbeddedFrame?: (request?: WidgetEmbeddedFrameCloseRequest) => void
   /** Internal host callback: room of the call this widget's community has docked. */
   getJoinedCallRoom?: () => string | undefined
   /** Internal host callback: a moderator published an ended active-call record. */

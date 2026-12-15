@@ -21,7 +21,10 @@ import {getBridgeHandler} from "@app/extensions/host-capabilities"
 export const CALL_CONFIG_NAMESPACE = "budabit-community-call"
 export const CALL_CONFIG_KEY = "active-call"
 
-export type DockedCallCloseReason = "user" | "host"
+export type DockedCallCloseReason = "user" | "host" | "ended_by_moderator"
+
+/** Optional details relayed to the widget with `ui:embeddedFrameClosed`. */
+export type DockedCallCloseDetail = {room?: string; endedBy?: string; message?: string}
 
 /**
  * checking: asking other tabs whether they already hold this call;
@@ -51,7 +54,7 @@ export type DockedCall = {
 
 type DockedCallOwner = {
   id: string
-  notifyClosed: (reason: DockedCallCloseReason) => void
+  notifyClosed: (reason: DockedCallCloseReason, detail?: DockedCallCloseDetail) => void
 }
 
 export type OpenDockedCallOptions = {
@@ -63,7 +66,7 @@ export type OpenDockedCallOptions = {
   widget: SmartWidgetEvent
   runtimeContext?: CommunityWidgetRuntimeContext
   ownerId: string
-  notifyClosed: (reason: DockedCallCloseReason) => void
+  notifyClosed: (reason: DockedCallCloseReason, detail?: DockedCallCloseDetail) => void
 }
 
 export const dockedCall = writable<DockedCall | undefined>(undefined)
@@ -243,7 +246,11 @@ export const handleDockedCallFrameReady = (frameWindow: Window | null) => {
   if (postTicket(pendingTicket.value)) pendingTicket = undefined
 }
 
-export const closeDockedCall = (reason: DockedCallCloseReason = "host", notifyOwner = true) => {
+export const closeDockedCall = (
+  reason: DockedCallCloseReason = "host",
+  notifyOwner = true,
+  detail?: DockedCallCloseDetail,
+) => {
   const call = get(dockedCall)
   if (!call) return
 
@@ -257,7 +264,7 @@ export const closeDockedCall = (reason: DockedCallCloseReason = "host", notifyOw
   clearStatusTimer()
   clearEndingTimer()
   dockedCall.set(undefined)
-  if (notifyOwner) currentOwner?.notifyClosed(reason)
+  if (notifyOwner) currentOwner?.notifyClosed(reason, detail)
 }
 
 export const openDockedCall = ({
@@ -328,7 +335,7 @@ export const closeDockedCallFromOwner = (ownerId: string) => {
   if (call && endingCallId === call.id) {
     // The widget leaves right after its End; keep the frame briefly so the
     // endCall request reaches HiveTalk (its `ended` message closes the dock).
-    owner = undefined
+    ownerRequestedClose = true
     return
   }
 
@@ -339,11 +346,15 @@ const END_CALL_GRACE_MS = 3_000
 
 let endingCallId = ""
 let endingTimer: ReturnType<typeof setTimeout> | undefined
+let ownerRequestedClose = false
+/** endCall is posted at most once per docked call (widget request + publish hook). */
+let endCallSentForId = ""
 
 function clearEndingTimer() {
   if (endingTimer) clearTimeout(endingTimer)
   endingTimer = undefined
   endingCallId = ""
+  ownerRequestedClose = false
 }
 
 const sameRoom = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
@@ -359,6 +370,7 @@ export const endDockedCallOnServer = (communityAddress: string, room: string) =>
   if (!communityAddress || call.communityAddress !== communityAddress) return false
   // Legacy End records carry no room; they ended the call this viewer had joined.
   if (room && !sameRoom(room, call.room)) return false
+  if (endCallSentForId === call.id) return true
 
   try {
     // Strict target origin: only the docked HiveTalk origin can receive it.
@@ -370,11 +382,13 @@ export const endDockedCallOnServer = (communityAddress: string, room: string) =>
     return false
   }
 
+  endCallSentForId = call.id
   clearEndingTimer()
   endingCallId = call.id
   endingTimer = setTimeout(() => {
     endingTimer = undefined
-    if (get(dockedCall)?.id === endingCallId) closeDockedCall("host")
+    // A widget that asked to close already left; otherwise tell it.
+    if (get(dockedCall)?.id === endingCallId) closeDockedCall("host", !ownerRequestedClose)
     endingCallId = ""
   }, END_CALL_GRACE_MS)
 

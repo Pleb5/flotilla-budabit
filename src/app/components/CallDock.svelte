@@ -54,7 +54,12 @@
       handleDockedCallFrameReady(iframeRef.contentWindow)
     } else if (event.data?.type === "budabit-community-call:ended") {
       if (!isDockedCallEndedMessage(event.data)) return
-      closeDockedCall("host")
+      const {room, endedBy, message} = event.data as Record<string, unknown>
+      closeDockedCall("ended_by_moderator", true, {
+        ...(typeof room === "string" && room ? {room} : {}),
+        ...(typeof endedBy === "string" && endedBy ? {endedBy} : {}),
+        ...(typeof message === "string" && message ? {message} : {}),
+      })
       pushToast({message: "Call ended by moderator"})
     } else if (event.data?.type === "budabit-community-call:left") {
       closeDockedCall("host")

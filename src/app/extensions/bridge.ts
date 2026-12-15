@@ -2825,8 +2825,15 @@ registerBridgeHandler("ui:openEmbeddedFrame", (payload, ext) => {
   return {status: "ok"}
 })
 
-registerBridgeHandler("ui:closeEmbeddedFrame", (_payload, ext) => {
-  ext.onCloseEmbeddedFrame?.()
+registerBridgeHandler("ui:closeEmbeddedFrame", (payload, ext) => {
+  const endCall = payload?.endCall === true
+  const room = typeof payload?.room === "string" ? normalizeCallRoomId(payload.room) : ""
+  const startedAt = Number.isSafeInteger(payload?.startedAt) ? Number(payload.startedAt) : undefined
+  ext.onCloseEmbeddedFrame?.(
+    endCall
+      ? {endCall: true, ...(room ? {room} : {}), ...(startedAt !== undefined ? {startedAt} : {})}
+      : undefined,
+  )
   return {status: "ok"}
 })
 

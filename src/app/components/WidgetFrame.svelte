@@ -7,6 +7,7 @@
     CommunityWidgetRuntimeContext,
     LoadedWidgetExtension,
     SmartWidgetEvent,
+    WidgetEmbeddedFrameCloseRequest,
     WidgetEmbeddedFrameRequest,
     WidgetResizeRequest,
     WidgetVisibilityRequest,
@@ -47,6 +48,8 @@
     openDockedCall,
     setDockedCallExpanded,
     updateDockedCallRuntimeContext,
+    type DockedCallCloseDetail,
+    type DockedCallCloseReason,
   } from "@app/call-dock"
   import WidgetPresentation from "./WidgetPresentation.svelte"
 
@@ -190,9 +193,12 @@
     bridgeExtension = undefined
   }
 
-  const notifyEmbeddedFrameClosed = (reason: "user" | "host") => {
+  const notifyEmbeddedFrameClosed = (
+    reason: DockedCallCloseReason,
+    detail?: DockedCallCloseDetail,
+  ) => {
     ownedCallKey = ""
-    postBridgeEvent("ui:embeddedFrameClosed", {reason})
+    postBridgeEvent("ui:embeddedFrameClosed", {reason, ...detail})
   }
 
   const openEmbeddedFrame = (request: WidgetEmbeddedFrameRequest) => {
@@ -210,7 +216,12 @@
     ownedCallKey = getCallKey(request.url)
   }
 
-  const closeEmbeddedFrame = () => {
+  const closeEmbeddedFrame = (request?: WidgetEmbeddedFrameCloseRequest) => {
+    // Moderator End: end the docked call server-side first (once per call; the
+    // post-publish hook dedupes), keeping the frame briefly so it lands.
+    if (request?.endCall) {
+      endDockedCallOnServer(getCommunityContext()?.definitionAddress || "", request.room || "")
+    }
     ownedCallKey = ""
     closeDockedCallFromOwner(dockOwnerId)
   }
