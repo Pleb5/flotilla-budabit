@@ -18,7 +18,6 @@
   import { GIT_PERMALINK } from "@nostr-git/core/types";
   import type { Repo } from "./Repo.svelte";
   import CodeMirror from "svelte-codemirror-editor";
-  import { oneDark } from "@codemirror/theme-one-dark";
   import { detectFileType, type FileTypeInfo } from "../../utils/fileTypeDetection.js";
   import { createBlob } from "../../utils/binaryHelpers";
   import FileMetadataPanel from "./FileMetadataPanel.svelte";
@@ -30,10 +29,15 @@
     BinaryViewer,
   } from "./viewers/index.js";
   import { drawSelection, lineNumbers, EditorView } from "@codemirror/view";
-  import { EditorSelection, EditorState } from "@codemirror/state";
+  import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
   import { nip19 } from "nostr-tools";
   import { normalizeGitRefName } from "./branch-ref";
-  import { loadCodeMirrorLanguageExtensions } from "../../utils/codeHighlight";
+  import {
+    getCodeMirrorThemeExtensions,
+    loadCodeMirrorLanguageExtensions,
+    shouldDeferCodeMirrorHighlighting,
+    shouldSkipCodeMirrorHighlighting,
+  } from "../../utils/codeHighlight";
   import {
     buildSelectionHash,
     replaceSelectionHashWithoutScroll,
@@ -151,6 +155,25 @@
   let hasLoadedOnce = false;
   let fileViewElement: HTMLElement | null = $state(null);
   let lastFilePath = $derived(path);
+  let languageLoadSeq = 0;
+  let cancelPendingLanguageHighlight: (() => void) | null = null;
+  let highlightingSkippedForLargeFile = $state(false);
+
+  const readDocumentDarkTheme = () => {
+    if (typeof document === "undefined") return true;
+    const bodyTheme = document.body?.getAttribute("data-theme");
+    if (bodyTheme === "dark") return true;
+    if (bodyTheme === "light") return false;
+    return (
+      document.body?.classList.contains("dark") ||
+      document.documentElement?.classList.contains("dark") ||
+      false
+    );
+  };
+
+  let isDarkTheme = $state(readDocumentDarkTheme());
+  const themeCompartment = new Compartment();
+
   const LONG_PRESS_MS = 300;
   const TOUCH_MOVE_THRESHOLD = 8;
   const AUTO_SCROLL_THRESHOLD = 36;
@@ -158,7 +181,7 @@
   const MENU_WIDTH = 176;
   const MENU_PADDING = 8;
   const viewerExtensions = [
-    oneDark,
+    themeCompartment.of(getCodeMirrorThemeExtensions(readDocumentDarkTheme())),
     selectedLineField,
     drawSelection(),
     EditorState.readOnly.of(true),
@@ -214,8 +237,47 @@
   ];
 
   $effect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    const syncTheme = () => {
+      isDarkTheme = readDocumentDarkTheme();
+    };
+    syncTheme();
+    const observer = new MutationObserver(syncTheme);
+    if (document.body) {
+      observer.observe(document.body, {
+        attributes: true,
+        attributeFilter: ["data-theme", "class"],
+      });
+    }
+    if (document.documentElement) {
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme", "class"],
+      });
+    }
+    return () => {
+      observer.disconnect();
+      cancelPendingLanguageHighlight?.();
+      cancelPendingLanguageHighlight = null;
+    };
+  });
+
+  $effect(() => {
+    const view = editorView;
+    const dark = isDarkTheme;
+    if (!view) return;
+    view.dispatch({
+      effects: themeCompartment.reconfigure(getCodeMirrorThemeExtensions(dark)),
+    });
+  });
+
+  $effect(() => {
     if (path === lastFilePath) return;
     lastFilePath = path;
+    languageLoadSeq += 1;
+    cancelPendingLanguageHighlight?.();
+    cancelPendingLanguageHighlight = null;
+    highlightingSkippedForLargeFile = false;
     content = "";
     contentEncoding = "utf-8";
     contentSize = undefined;
@@ -293,7 +355,7 @@
     contentEncoding = nextEncoding;
     contentSize = typeof payload.size === "number" ? payload.size : nextContent.length;
     fileTypeInfo = resolveLoadedFileTypeInfo(fileIdentifier, nextContent, nextEncoding);
-    await loadLanguageExtension(fileIdentifier, fileTypeInfo);
+    scheduleLanguageExtensionLoad(fileIdentifier, fileTypeInfo, nextContent);
   }
 
   async function ensureContentLoaded() {
@@ -1429,22 +1491,75 @@
     isMetadataPanelOpen = true;
   }
 
-  async function loadLanguageExtension(filename: string, info: FileTypeInfo | null) {
+  function scheduleLanguageExtensionLoad(
+    filename: string,
+    info: FileTypeInfo | null,
+    fileContent: string
+  ) {
+    languageLoadSeq += 1;
+    const requestSeq = languageLoadSeq;
+    cancelPendingLanguageHighlight?.();
+    cancelPendingLanguageHighlight = null;
+
+    if (!info || info.category !== "text") {
+      highlightingSkippedForLargeFile = false;
+      cmExtensions = [];
+      return;
+    }
+
+    if (shouldSkipCodeMirrorHighlighting(fileContent)) {
+      highlightingSkippedForLargeFile = true;
+      cmExtensions = [lineNumbers()];
+      return;
+    }
+
+    highlightingSkippedForLargeFile = false;
+    const runLoad = () => {
+      cancelPendingLanguageHighlight = null;
+      void loadLanguageExtension(filename, info, requestSeq);
+    };
+
+    if (shouldDeferCodeMirrorHighlighting(fileContent) && typeof window !== "undefined") {
+      cmExtensions = [lineNumbers()];
+      const idleWindow = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (handle: number) => void;
+      };
+      if (typeof idleWindow.requestIdleCallback === "function") {
+        const handle = idleWindow.requestIdleCallback(runLoad, { timeout: 250 });
+        cancelPendingLanguageHighlight = () => idleWindow.cancelIdleCallback?.(handle);
+      } else {
+        const timer = window.setTimeout(runLoad, 32);
+        cancelPendingLanguageHighlight = () => window.clearTimeout(timer);
+      }
+      return;
+    }
+
+    runLoad();
+  }
+
+  async function loadLanguageExtension(
+    filename: string,
+    info: FileTypeInfo | null,
+    requestSeq = languageLoadSeq
+  ) {
+    let loadedExtensions: any[] = [];
     try {
-      cmExtensions = await loadCodeMirrorLanguageExtensions(filename, info);
+      loadedExtensions = await loadCodeMirrorLanguageExtensions(filename, info);
     } catch (e) {
       console.warn(`Failed to load language extension for ${filename}`, e);
-      cmExtensions = [];
+      loadedExtensions = [];
     }
+    if (requestSeq !== languageLoadSeq) return;
     // Ensure line numbers are shown for code files
     try {
-      const hasLineNumbers = (cmExtensions || []).some((e: any) =>
+      const hasLineNumbers = loadedExtensions.some((e: any) =>
         String(e ?? "").includes("lineNumbers")
       );
-      if (!hasLineNumbers) {
-        cmExtensions = [...cmExtensions, lineNumbers()];
-      }
-    } catch {}
+      cmExtensions = hasLineNumbers ? loadedExtensions : [...loadedExtensions, lineNumbers()];
+    } catch {
+      cmExtensions = [...loadedExtensions, lineNumbers()];
+    }
   }
 
   function getSelectedContent(source: string) {
@@ -1604,6 +1719,14 @@
           class="ml-2 hidden sm:inline-flex px-2 py-0.5 text-xs bg-muted/50 text-muted-foreground rounded"
         >
           {fileTypeBadge}
+        </span>
+      {/if}
+      {#if highlightingSkippedForLargeFile && type === "file"}
+        <span
+          class="hidden sm:inline-flex px-2 py-0.5 text-[11px] bg-muted/40 text-muted-foreground rounded"
+          title="Syntax highlighting skipped for very large or minified file"
+        >
+          plain text (large file)
         </span>
       {/if}
     </div>
@@ -1911,11 +2034,7 @@
   }
 
   :global(.file-view .cm-line) {
-    color: hsl(var(--ng-foreground)) !important;
-  }
-
-  :global(body:not(.dark):not([data-theme="dark"]) .file-view .cm-line span[class]) {
-    filter: brightness(0.74) saturate(1.45) contrast(1.18);
+    color: hsl(var(--ng-foreground));
   }
 
   :global(.file-view .cm-content) {

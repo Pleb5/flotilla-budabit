@@ -129,10 +129,13 @@ export {
   type PrReviewDiffOptions,
 } from "./utils/prDiffUtils";
 export {
+  getCodeMirrorThemeExtensions,
   getHighlightJs,
   getHighlightLanguageForPath,
   highlightCodeLines,
   highlightCodeSnippet,
   loadCodeMirrorLanguageExtensions,
   normalizeHighlightLanguage,
+  shouldDeferCodeMirrorHighlighting,
+  shouldSkipCodeMirrorHighlighting,
 } from "./utils/codeHighlight";

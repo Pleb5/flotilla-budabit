@@ -1,4 +1,6 @@
 import type { Extension } from "@codemirror/state";
+import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { oneDark } from "@codemirror/theme-one-dark";
 import hljs from "highlight.js/lib/core";
 import javascript from "highlight.js/lib/languages/javascript";
 import typescript from "highlight.js/lib/languages/typescript";
@@ -561,8 +563,47 @@ export async function loadCodeMirrorLanguageExtensions(
   }
 }
 
+export const LARGE_FILE_HIGHLIGHT_CHAR_LIMIT = 500_000;
+export const LARGE_FILE_HIGHLIGHT_LINE_LENGTH_LIMIT = 10_000;
+export const LAZY_HIGHLIGHT_CHAR_THRESHOLD = 50_000;
+export const LAZY_HIGHLIGHT_LINE_THRESHOLD = 1_500;
+export const HIGHLIGHT_CHUNK_LINES = 400;
+
+export function shouldSkipCodeMirrorHighlighting(content: string): boolean {
+  if (!content) return false;
+  if (content.length > LARGE_FILE_HIGHLIGHT_CHAR_LIMIT) return true;
+  let lineStart = 0;
+  for (let i = 0; i < content.length; i += 1) {
+    if (content.charCodeAt(i) === 10) {
+      if (i - lineStart > LARGE_FILE_HIGHLIGHT_LINE_LENGTH_LIMIT) return true;
+      lineStart = i + 1;
+    }
+  }
+  return content.length - lineStart > LARGE_FILE_HIGHLIGHT_LINE_LENGTH_LIMIT;
+}
+
+export function shouldDeferCodeMirrorHighlighting(content: string): boolean {
+  if (!content) return false;
+  if (content.length > LAZY_HIGHLIGHT_CHAR_THRESHOLD) return true;
+  let newlines = 0;
+  for (let i = 0; i < content.length; i += 1) {
+    if (content.charCodeAt(i) === 10) {
+      newlines += 1;
+      if (newlines >= LAZY_HIGHLIGHT_LINE_THRESHOLD) return true;
+    }
+  }
+  return false;
+}
+
+export function getCodeMirrorThemeExtensions(isDark: boolean): Extension[] {
+  return isDark ? [oneDark] : [syntaxHighlighting(defaultHighlightStyle, { fallback: true })];
+}
+
 export function highlightCodeSnippet(content: string, language?: string | null) {
   if (!content) return "";
+  if (content.length > LARGE_FILE_HIGHLIGHT_CHAR_LIMIT) {
+    return escapeHtml(content);
+  }
 
   const highlighter = getHighlightJs();
   const normalizedLanguage = normalizeHighlightLanguage(language);
@@ -583,6 +624,39 @@ export function highlightCodeSnippet(content: string, language?: string | null) 
 export function highlightCodeLines(lines: string[], language?: string | null) {
   if (lines.length === 0) return [];
 
-  const highlighted = highlightCodeSnippet(lines.join("\n"), language);
-  return splitHighlightedSnippetLines(highlighted, lines.length);
+  if (
+    lines.length <= HIGHLIGHT_CHUNK_LINES &&
+    !lines.some((line) => line.length > LARGE_FILE_HIGHLIGHT_LINE_LENGTH_LIMIT)
+  ) {
+    const highlighted = highlightCodeSnippet(lines.join("\n"), language);
+    return splitHighlightedSnippetLines(highlighted, lines.length);
+  }
+
+  const result: string[] = new Array(lines.length);
+  for (let start = 0; start < lines.length; start += HIGHLIGHT_CHUNK_LINES) {
+    const end = Math.min(lines.length, start + HIGHLIGHT_CHUNK_LINES);
+    const chunk = lines.slice(start, end);
+    const hasOversizedLine = chunk.some(
+      (line) => line.length > LARGE_FILE_HIGHLIGHT_LINE_LENGTH_LIMIT
+    );
+    if (hasOversizedLine) {
+      for (let i = start; i < end; i += 1) {
+        const line = lines[i];
+        result[i] =
+          line.length > LARGE_FILE_HIGHLIGHT_LINE_LENGTH_LIMIT
+            ? escapeHtml(line)
+            : highlightCodeSnippet(line, language);
+      }
+      continue;
+    }
+    const highlightedChunk = splitHighlightedSnippetLines(
+      highlightCodeSnippet(chunk.join("\n"), language),
+      chunk.length
+    );
+    for (let i = 0; i < chunk.length; i += 1) {
+      result[start + i] = highlightedChunk[i] ?? escapeHtml(chunk[i]);
+    }
+  }
+
+  return result;
 }
