@@ -25,10 +25,10 @@
   import {pushToast} from "@app/util/toast"
   import {FORM_RESPONSE_KIND, getProfileListPubkeys, normalizePubkey} from "@app/core/community"
   import {
-    getOwnerMembershipGrantProfileList,
-    makeCommunityGrantEvent,
     makeCommunityRevokeEvent,
   } from "@app/core/community-admin"
+  import {buildCommunitySectionGrantPlan} from "@app/core/community-direct-grant"
+  import {getCommunityMemberRole} from "@app/core/community-invite"
   import {
     activeCommunityAdmissionForms,
     activeCommunityDescriptor,
@@ -41,6 +41,7 @@
     activeCommunityReportReviewEvents,
     activeCommunityReportState,
     activeExactCommunityRelays,
+    hydratePubkeyProfiles,
     loadCommunityEvents,
     makeCommunityReportDeleteFilters,
     makeCommunityReportReviewFilters,
@@ -75,15 +76,11 @@
     parseAdmissionResponse,
     validateAdmissionFormDraft,
   } from "@app/core/community-forms"
-  import {
-    getCommunityRootPublishRelays,
-    getCommunityScopedPublishRelays,
-  } from "@app/core/community-relays"
+  import {getCommunityScopedPublishRelays} from "@app/core/community-relays"
   import {startPublication} from "@app/core/publication-operations"
   import {assertReplaceablePublicationIsCurrent} from "@app/core/replaceable-publication"
   import {
     getCommunityAdmissionReviewSemanticKey,
-    getCommunityDefinitionUpdateSemanticKey,
     getCommunityMembershipChangeSemanticKey,
   } from "@app/core/governance-publication-operations"
   import {setChecked} from "@app/util/notifications"
@@ -171,14 +168,6 @@
   const failedFormPublishThunks = new Map<string, GovernanceThunk>()
   const communityPublishRelays = $derived(
     getCommunityScopedPublishRelays($activeExactCommunityDefinition),
-  )
-  const communityRootPublishRelays = $derived(
-    $activeExactCommunityDefinition
-      ? getCommunityRootPublishRelays(
-          communityPublishRelays,
-          $activeExactCommunityDefinition.ownerPubkey,
-        )
-      : communityPublishRelays,
   )
   const communityProfileRelays = $derived(
     $activeExactCommunityRelays.length > 0 ? $activeExactCommunityRelays : communityPublishRelays,
@@ -710,6 +699,13 @@
     status === "granted" ? "bg-success/10 text-success" : "bg-error/10 text-error"
   const reviewHistoryLabel = (status: string) =>
     status === "granted" ? "Previously granted" : "Previously rejected"
+  const getInviterRoleLabel = (inviterPubkey: string) =>
+    getCommunityMemberRole({
+      definition: $activeExactCommunityDefinition,
+      pubkey: inviterPubkey,
+      profileListEvents: $activeCommunityProfileListEvents,
+      reportState: $activeCommunityReportState,
+    }) || "not a member"
   const findPublishedForm = async (event: TrustedEvent, relays: string[]) => {
     const idMatches = await loadCommunityEvents(relays, [{ids: [event.id], limit: 1}], {
       authenticate: true,
@@ -918,25 +914,6 @@
     const applicant = normalizePubkey(application.response.event.pubkey)
     if (!applicant) return false
 
-    let profileList = capability.profileList
-    let definitionUpdate: ReturnType<typeof getOwnerMembershipGrantProfileList>["definitionUpdate"]
-
-    if (
-      decision === "granted" &&
-      !profileList &&
-      $activeExactCommunityDefinition &&
-      isCommunityAdmin($activeExactCommunityDefinition, $pubkey || "")
-    ) {
-      const ownerGrantProfileList = getOwnerMembershipGrantProfileList({
-        definition: $activeExactCommunityDefinition,
-        sectionName: application.sectionName,
-        relays: communityPublishRelays,
-      })
-
-      profileList = ownerGrantProfileList.profileList
-      definitionUpdate = ownerGrantProfileList.definitionUpdate
-    }
-
     const events: Array<{
       relays: string[]
       event: ReturnType<typeof makeEvent>
@@ -946,42 +923,31 @@
     }> = []
 
     if (decision === "granted") {
-      if (!profileList) {
-        pushToast({theme: "error", message: "No membership list is available for this section."})
+      try {
+        const plan = buildCommunitySectionGrantPlan({
+          definition: $activeExactCommunityDefinition,
+          actorPubkey: $pubkey || "",
+          targetPubkey: applicant,
+          sectionName: application.sectionName,
+          profileListEvents: $activeCommunityProfileListEvents,
+          reportState: $activeCommunityReportState,
+        })
+        events.push(...plan.events)
+      } catch (error) {
+        pushToast({
+          theme: "error",
+          message: error instanceof Error ? error.message : "No membership list is available for this section.",
+        })
         return false
       }
-
-      const profileListEvent = findProfileListEvent(profileList, $activeCommunityProfileListEvents)
-      const grant = makeCommunityGrantEvent({
-        profileList,
-        profileListEvent,
-        pubkey: applicant,
-      })
-
-      events.push({
-        relays: communityPublishRelays,
-        event: makeEvent(grant.kind, grant),
-        label: "membership grant",
-        semanticKey: getCommunityMembershipChangeSemanticKey(profileList.address, applicant),
-        validateRetry: assertReplaceablePublicationIsCurrent,
-      })
-
-      if (definitionUpdate) {
-        events.push({
-          relays: communityRootPublishRelays,
-          event: makeEvent(definitionUpdate.kind, definitionUpdate),
-          label: "community definition update",
-          semanticKey: getCommunityDefinitionUpdateSemanticKey(
-            $activeExactCommunityDefinition.pointer.address,
-          ),
-          validateRetry: assertReplaceablePublicationIsCurrent,
-        })
-      }
-    } else if (profileList) {
-      const profileListEvent = findProfileListEvent(profileList, $activeCommunityProfileListEvents)
+    } else if (capability.profileList) {
+      const profileListEvent = findProfileListEvent(
+        capability.profileList,
+        $activeCommunityProfileListEvents,
+      )
       if (profileListEvent && getProfileListPubkeys(profileListEvent).includes(applicant)) {
         const revoke = makeCommunityRevokeEvent({
-          profileList,
+          profileList: capability.profileList,
           profileListEvent,
           pubkey: applicant,
         })
@@ -990,7 +956,10 @@
           relays: communityPublishRelays,
           event: makeEvent(revoke.kind, revoke),
           label: "membership revocation",
-          semanticKey: getCommunityMembershipChangeSemanticKey(profileList.address, applicant),
+          semanticKey: getCommunityMembershipChangeSemanticKey(
+            capability.profileList.address,
+            applicant,
+          ),
           validateRetry: assertReplaceablePublicationIsCurrent,
         })
       }
@@ -1181,6 +1150,25 @@
     })
 
     return () => controller.abort()
+  })
+
+  let inviterProfileHydrationKey = ""
+  $effect(() => {
+    const inviters = Array.from(
+      new Set(
+        applications
+          .map(item => item.response.inviterPubkey || "")
+          .filter(Boolean),
+      ),
+    ).sort()
+    const key = `${communityProfileRelays.join(",")}:${inviters.join(",")}`
+    if (!communityBootstrapReady || inviters.length === 0 || key === inviterProfileHydrationKey) {
+      return
+    }
+    inviterProfileHydrationKey = key
+    void hydratePubkeyProfiles({pubkeys: inviters, relayHints: communityProfileRelays}).catch(
+      () => undefined,
+    )
   })
 
   onDestroy(() => {
@@ -1785,6 +1773,20 @@
                             pubkey={application.response.event.pubkey}
                             relays={communityProfileRelays} />
                         </div>
+                        {#if application.response.inviterPubkey}
+                          <p
+                            class="flex flex-wrap items-center gap-1.5 text-xs opacity-80 sm:text-sm"
+                            data-testid="application-invited-by">
+                            <span>Invited by</span>
+                            <ProfileLink
+                              class="font-medium"
+                              pubkey={application.response.inviterPubkey}
+                              relays={communityProfileRelays} />
+                            <span class="opacity-75">
+                              ({getInviterRoleLabel(application.response.inviterPubkey)})
+                            </span>
+                          </p>
+                        {/if}
                       </div>
                       <div class="flex shrink-0 items-center gap-2">
                         <span class={`badge px-3 ${applicationStatusBadgeClass(displayStatus)}`}>
