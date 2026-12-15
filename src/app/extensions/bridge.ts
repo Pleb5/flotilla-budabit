@@ -1289,6 +1289,41 @@ const normalizeCallRoomId = (value: unknown) =>
 
 export type JoinedCommunityCall = {room: string; startedAt?: number}
 
+/**
+ * Host-internal: whether the extension's viewer currently moderates the
+ * community (any section). Used before forwarding call control to the SFU.
+ */
+export const canExtensionViewerModerateCommunity = async (ext: LoadedExtension) => {
+  try {
+    const snapshot = await getHydratedCommunityRequestSnapshot(ext)
+    const userPubkey = normalizePubkey(snapshot.userPubkey)
+    if (!userPubkey) return false
+
+    const descriptors = new Map<string, {kind: number; subtype?: string}>()
+    for (const section of snapshot.definition.sections || []) {
+      for (const entry of section.kinds || []) {
+        if (!Number.isFinite(entry.kind)) continue
+        const kind = Math.floor(entry.kind)
+        descriptors.set(
+          `${kind}:${entry.subtype || ""}`,
+          entry.subtype ? {kind, subtype: entry.subtype} : {kind},
+        )
+      }
+    }
+    if (descriptors.size === 0) return false
+
+    return resolveCommunityEventDescriptors({
+      definition: snapshot.definition,
+      profileListEvents: snapshot.profileListEvents,
+      reportState: snapshot.reportState,
+      userPubkey,
+      descriptors: Array.from(descriptors.values()),
+    }).some(info => info.capability.canModerate)
+  } catch {
+    return false
+  }
+}
+
 const getConfigStartedAt = (config: any) =>
   Number.isSafeInteger(config?.startedAt) && config.startedAt > 0 ? Number(config.startedAt) : 0
 
@@ -2827,7 +2862,11 @@ registerBridgeHandler("ui:openEmbeddedFrame", (payload, ext) => {
     typeof payload?.authTicket === "string" && payload.authTicket.trim()
       ? payload.authTicket.trim().slice(0, 512)
       : undefined
-  ext.onOpenEmbeddedFrame({url, title, authTicket})
+  const authOnly = payload?.authOnly === true
+  if (authOnly && !authTicket) {
+    throw Object.assign(new Error("authOnly requires an authTicket"), {code: "INVALID_PAYLOAD"})
+  }
+  ext.onOpenEmbeddedFrame({url, title, authTicket, ...(authOnly ? {authOnly} : {})})
   return {status: "ok"}
 })
 

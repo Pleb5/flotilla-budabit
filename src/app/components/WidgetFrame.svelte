@@ -13,7 +13,7 @@
     WidgetVisibilityRequest,
     WidgetFrameState,
   } from "@app/extensions/types"
-  import {ExtensionBridge} from "@app/extensions/bridge"
+  import {ExtensionBridge, canExtensionViewerModerateCommunity} from "@app/extensions/bridge"
   import {
     extractBlossomHtmlHash,
     loadVerifiedBlossomWidgetHtml,
@@ -217,14 +217,19 @@
   }
 
   const closeEmbeddedFrame = (request?: WidgetEmbeddedFrameCloseRequest) => {
-    // Moderator End: end the docked call server-side first (once per call; the
-    // post-publish hook dedupes), keeping the frame briefly so it lands.
+    // Moderator End: forwarded to the SFU only for this frame's own docked call,
+    // after the bridge confirms the viewer moderates the community.
     if (request?.endCall) {
-      endDockedCallOnServer(
-        getCommunityContext()?.definitionAddress || "",
-        request.room || "",
-        request.startedAt,
-      )
+      const ext = bridgeExtension
+      void endDockedCallOnServer({
+        communityAddress: getCommunityContext()?.definitionAddress || "",
+        widgetLineId,
+        ownerId: dockOwnerId,
+        room: request.room || "",
+        startedAt: request.startedAt,
+        verifyModerator: () =>
+          ext ? canExtensionViewerModerateCommunity(ext) : Promise.resolve(false),
+      })
     }
     ownedCallKey = ""
     closeDockedCallFromOwner(dockOwnerId)
@@ -663,9 +668,16 @@
         ...(deferredVisibility ? {onVisibilityRequest: handleVisibilityRequest} : {}),
         onOpenEmbeddedFrame: openEmbeddedFrame,
         onCloseEmbeddedFrame: closeEmbeddedFrame,
-        getJoinedCall: () => getDockedCall(getCommunityContext()?.definitionAddress || ""),
+        getJoinedCall: () =>
+          getDockedCall(getCommunityContext()?.definitionAddress || "", widgetLineId),
+        // The bridge verified moderation before publishing this End.
         onCallEndPublished: ({room, startedAt}) =>
-          endDockedCallOnServer(getCommunityContext()?.definitionAddress || "", room, startedAt),
+          void endDockedCallOnServer({
+            communityAddress: getCommunityContext()?.definitionAddress || "",
+            widgetLineId,
+            room,
+            startedAt,
+          }),
       }
       bridgeExtension = ext
       bridge = new ExtensionBridge(ext, {allowOpaqueOrigin: true})
@@ -855,7 +867,9 @@
   $effect(() => {
     const address = getCommunityContext()?.definitionAddress || ""
     const runtime = getCommunityRuntimeContext()
-    if (address && runtime) untrack(() => updateDockedCallRuntimeContext(address, runtime))
+    if (address && runtime) {
+      untrack(() => updateDockedCallRuntimeContext(address, widgetLineId, runtime))
+    }
   })
 
   // A community context-version bump (member list, report, relay or readiness change)

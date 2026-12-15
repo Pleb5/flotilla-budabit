@@ -107,6 +107,9 @@ type TabMessage =
 
 const randomId = () => Math.random().toString(36).slice(2)
 
+const rejectCallControl = (message: string) =>
+  Object.assign(new Error(message), {code: "FORBIDDEN"})
+
 let tabChannel: BroadcastChannel | undefined
 let probeNonce = ""
 let statusTimer: ReturnType<typeof setTimeout> | undefined
@@ -283,8 +286,29 @@ export const openDockedCall = ({
   const parsed = new URL(request.url)
   const key = getCallKey(request.url)
   const current = get(dockedCall)
+  const sameCall =
+    current &&
+    current.key === key &&
+    current.communityAddress === communityAddress &&
+    current.widgetLineId === widgetLineId
 
-  if (current && current.key === key && current.communityAddress === communityAddress) {
+  if (request.authOnly) {
+    // Fresh ticket for the running frame: only from its current owner, never opens.
+    if (!sameCall || owner?.id !== ownerId || !request.authTicket) {
+      throw rejectCallControl("No matching docked call for this widget")
+    }
+    pendingTicket = {value: request.authTicket, postedOnLoad: false}
+    if (frameReady && postTicket(request.authTicket)) pendingTicket = undefined
+    return
+  }
+
+  // Control is bound to the widget line that opened the call: another widget can
+  // neither take over nor replace it.
+  if (current && current.widgetLineId !== widgetLineId) {
+    throw rejectCallControl("Another call is open. Leave it before joining this one.")
+  }
+
+  if (sameCall) {
     // The same call is already docked, e.g. a remounted widget joined again.
     // Keep the existing iframe instead of joining a second time.
     owner = {id: ownerId, notifyClosed}
@@ -361,23 +385,55 @@ function clearEndingTimer() {
 
 const sameRoom = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
+export type DockedCallEndRequest = {
+  communityAddress: string
+  widgetLineId: string
+  room: string
+  startedAt?: number
+  /** Required for widget close requests: only the current owner may End. */
+  ownerId?: string
+  /** Verifies, before anything is forwarded, that the viewer moderates the community. */
+  verifyModerator?: () => Promise<boolean>
+}
+
 /**
- * A moderator ended the call from BudaBit (the bridge verified moderation
- * rights before publishing the ended record). Also end the docked HiveTalk
- * call server-side, so it takes effect at once instead of via the listing.
+ * Checked before forwarding: the request must come from the widget line (and,
+ * for close requests, the owner) bound to the docked call and name its exact
+ * room (and startedAt when both are known).
  */
-export const endDockedCallOnServer = (
-  communityAddress: string,
-  room: string,
-  startedAt?: number,
-) => {
+const isAuthorizedEndRequest = (call: DockedCall, request: DockedCallEndRequest) =>
+  call.status === "active" &&
+  Boolean(request.communityAddress) &&
+  call.communityAddress === request.communityAddress &&
+  call.widgetLineId === request.widgetLineId &&
+  (request.ownerId === undefined || owner?.id === request.ownerId) &&
+  Boolean(request.room) &&
+  sameRoom(request.room, call.room) &&
+  !(request.startedAt && call.startedAt && request.startedAt !== call.startedAt)
+
+/**
+ * A moderator ended the call from BudaBit. Also end the docked HiveTalk call
+ * server-side, so it takes effect at once instead of via the listing.
+ */
+export const endDockedCallOnServer = async (request: DockedCallEndRequest) => {
   const call = get(dockedCall)
-  if (!call || call.status !== "active" || !callFrameWindow) return false
-  if (!communityAddress || call.communityAddress !== communityAddress) return false
-  // Only an End naming the exact joined call (room, and startedAt when known).
-  if (!room || !sameRoom(room, call.room)) return false
-  if (startedAt && call.startedAt && startedAt !== call.startedAt) return false
+  if (!call || !callFrameWindow || !isAuthorizedEndRequest(call, request)) return false
   if (endCallSentForId === call.id) return true
+
+  // Keep the frame while verifying, so the widget's own close cannot race it.
+  endingCallId = call.id
+  if (request.verifyModerator && !(await request.verifyModerator())) {
+    const closeAfter = ownerRequestedClose
+    clearEndingTimer()
+    if (closeAfter && get(dockedCall)?.id === call.id) closeDockedCall("host", false)
+    return false
+  }
+
+  const current = get(dockedCall)
+  if (!current || current.id !== call.id || !callFrameWindow) return false
+  if (!isAuthorizedEndRequest(current, request) || endCallSentForId === call.id) {
+    return endCallSentForId === call.id
+  }
 
   try {
     // Strict target origin: only the docked HiveTalk origin can receive it.
@@ -390,8 +446,10 @@ export const endDockedCallOnServer = (
   }
 
   endCallSentForId = call.id
+  const closeRequested = ownerRequestedClose
   clearEndingTimer()
   endingCallId = call.id
+  ownerRequestedClose = closeRequested
   endingTimer = setTimeout(() => {
     endingTimer = undefined
     // A widget that asked to close already left; otherwise tell it.
@@ -419,17 +477,25 @@ export const detachDockedCallOwner = (ownerId: string) => {
 
 export const updateDockedCallRuntimeContext = (
   communityAddress: string,
+  widgetLineId: string,
   nextRuntimeContext: CommunityWidgetRuntimeContext | undefined,
 ) => {
   const call = get(dockedCall)
-  if (!call || !nextRuntimeContext || call.communityAddress !== communityAddress) return
+  if (
+    !call ||
+    !nextRuntimeContext ||
+    call.communityAddress !== communityAddress ||
+    call.widgetLineId !== widgetLineId
+  ) {
+    return
+  }
 
   runtimeContext = nextRuntimeContext
 }
 
-export const getDockedCall = (communityAddress: string) => {
+export const getDockedCall = (communityAddress: string, widgetLineId: string) => {
   const call = get(dockedCall)
-  return call && call.communityAddress === communityAddress
+  return call && call.communityAddress === communityAddress && call.widgetLineId === widgetLineId
     ? {room: call.room, ...(call.startedAt ? {startedAt: call.startedAt} : {})}
     : undefined
 }

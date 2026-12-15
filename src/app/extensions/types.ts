@@ -314,6 +314,8 @@ export type WidgetEmbeddedFrameRequest = {
   url: string
   title?: string
   authTicket?: string
+  /** Deliver a fresh ticket to the already-open frame only; never open or remount. */
+  authOnly?: boolean
 }
 
 export type WidgetEmbeddedFrameCloseRequest = {
