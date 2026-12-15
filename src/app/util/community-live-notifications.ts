@@ -179,6 +179,7 @@ const normalizeHivetalkBase = (value: string) => {
 export const parseLiveCallNotificationConfig = (
   content: string,
   now = Math.floor(Date.now() / 1000),
+  eventCreatedAt?: number,
 ): LiveCallNotificationPayload | null => {
   let raw: Record<string, unknown>
   try {
@@ -211,9 +212,14 @@ export const parseLiveCallNotificationConfig = (
   }
 
   const expiresAt = (raw.expiresAt as number | undefined) ?? startedAt + CALL_LIFETIME_SECONDS
-  // Expiry bounds discovery only and there is no hard call length: a refreshed
-  // listing keeps its startedAt and moves expiresAt, so bound the TTL from now.
-  const maxExpiresAt = Math.max(startedAt, now) + CALL_LIFETIME_SECONDS + MAX_CLOCK_SKEW_SECONDS
+  // Expiry bounds discovery only and there is no hard call length: a renewed
+  // listing keeps its startedAt and moves expiresAt. Like the call widget, bound
+  // the TTL from the event's own publication time (plus the same clock skew).
+  const publishedAt =
+    typeof eventCreatedAt === "number" && Number.isSafeInteger(eventCreatedAt) && eventCreatedAt > 0
+      ? eventCreatedAt
+      : now
+  const maxExpiresAt = publishedAt + CALL_LIFETIME_SECONDS + MAX_CLOCK_SKEW_SECONDS
   if (expiresAt <= startedAt || expiresAt > maxExpiresAt || expiresAt <= now) {
     return null
   }
@@ -289,6 +295,21 @@ const getStreamHostPubkey = (event: TrustedEvent, trustedProviders: ReadonlySet<
   return normalizePubkey(host || "") || author
 }
 
+const isMatchingCallEnd = (event: TrustedEvent, call: LiveCallNotificationPayload) => {
+  try {
+    const config = JSON.parse(event.content)
+    return (
+      Boolean(config) &&
+      config.status === "ended" &&
+      typeof config.room === "string" &&
+      normalizeRoomId(config.room) === call.room &&
+      config.startedAt === call.startedAt
+    )
+  } catch {
+    return false
+  }
+}
+
 export const buildCommunityLiveCallNotificationRows = ({
   refs,
   events,
@@ -309,6 +330,7 @@ export const buildCommunityLiveCallNotificationRows = ({
     if (authorities.length === 0) continue
 
     let latest: TrustedEvent | undefined
+    const authorizedEvents: TrustedEvent[] = []
     for (const event of events) {
       if (event.kind !== COMMUNITY_CALL_CONFIG_KIND) continue
       if (getTagValue("d", event.tags) !== expectedD) continue
@@ -321,17 +343,20 @@ export const buildCommunityLiveCallNotificationRows = ({
       ) {
         continue
       }
+      authorizedEvents.push(event)
       if (isPreferredEvent(event, latest)) latest = event
     }
 
     if (!latest) continue
     // An ended record (or an expired listing) is the latest state: no live row.
-    const call = parseLiveCallNotificationConfig(latest.content, now)
+    const call = parseLiveCallNotificationConfig(latest.content, now, latest.created_at)
     if (!call) continue
+    // Another moderator's End for this exact session wins over a later renewal.
+    if (authorizedEvents.some(event => isMatchingCallEnd(event, call))) continue
 
-    // Listing refreshes replace the event but not the call. Key the row by
-    // community + room and keep its time at the call's start, so a refresh
-    // neither creates a new row nor re-notifies.
+    // Listing renewals replace the event but not the call. Key the row by
+    // community + room + startedAt (rooms can be reused) and keep its time at the
+    // call's start, so a renewal neither creates a new row nor re-notifies.
     const startedAt = Math.min(call.startedAt, latest.created_at || call.startedAt)
 
     const actor = normalizePubkey(call.startedBy || latest.pubkey)
@@ -343,7 +368,7 @@ export const buildCommunityLiveCallNotificationRows = ({
     const directJoinUrl = buildHivetalkNotificationJoinUrl(call, viewerName)
 
     rows.push({
-      id: `community-call:${ref.community.address}:${call.room}`,
+      id: `community-call:${ref.community.address}:${call.room}:${call.startedAt}`,
       source: "community",
       sourceLabel: getNotificationSourceLabel("community"),
       type: "community",
