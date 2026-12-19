@@ -1,3 +1,19 @@
+<style>
+  /* Short windows (tiled/landscape): use nearly the whole viewport so the call page, its
+     chat panel and close buttons fit. */
+  @media (max-height: 600px) {
+    .call-dock-expanded {
+      top: 0.25rem !important;
+      bottom: 0.25rem !important;
+      left: 0.25rem !important;
+      right: 0.25rem !important;
+      width: auto !important;
+      height: auto !important;
+      max-height: none !important;
+    }
+  }
+</style>
+
 <script lang="ts">
   import {onMount} from "svelte"
   import {pubkey} from "@welshman/app"
@@ -6,6 +22,8 @@
     checkDockedCallEnded,
     closeDockedCall,
     dockedCall,
+    endDockedCallFromDock,
+    isDockedCallModerator,
     handleDockedCallFrameLoad,
     handleDockedCallFrameReady,
     maybeRenewDockedCallListing,
@@ -32,6 +50,47 @@
   const callId = $derived(call?.id)
 
   const leave = () => closeDockedCall("user")
+
+  // "End for everyone": only for a bridge-verified moderator of the docked call's
+  // community, with a second click to confirm. The SFU confirms the End; the dock
+  // closes on that confirmation (or shows why it was not confirmed).
+  let canEndForEveryone = $state(false)
+  let confirmingEnd = $state(false)
+  let confirmEndTimer: ReturnType<typeof setTimeout> | undefined
+
+  $effect(() => {
+    const currentCallId = callId
+    const active = call?.status === "active"
+    canEndForEveryone = false
+    confirmingEnd = false
+    if (!currentCallId || !active) return
+
+    let cancelled = false
+    void isDockedCallModerator().then(result => {
+      if (!cancelled && $dockedCall?.id === currentCallId) canEndForEveryone = result
+    })
+    return () => {
+      cancelled = true
+    }
+  })
+
+  const endForEveryone = async () => {
+    if (!confirmingEnd) {
+      confirmingEnd = true
+      if (confirmEndTimer) clearTimeout(confirmEndTimer)
+      confirmEndTimer = setTimeout(() => (confirmingEnd = false), 5_000)
+      return
+    }
+    if (confirmEndTimer) clearTimeout(confirmEndTimer)
+    confirmingEnd = false
+    const result = await endDockedCallFromDock()
+    if (result.confirmed) {
+      pushToast({message: "Call ended for everyone"})
+    } else if (result.reason !== "timeout" && result.reason !== "cancelled") {
+      // Timeouts and refusals after sending are shown in the dock with Retry End.
+      pushToast({theme: "warning", message: result.error})
+    }
+  }
 
   const toggleFullscreen = async () => {
     fullscreenError = ""
@@ -161,7 +220,7 @@
     role="region"
     aria-label={`Community call: ${call.title || call.host}`}
     class={expanded
-      ? "fixed inset-x-2 bottom-[calc(var(--saib)+4rem)] top-2 z-popover flex flex-col overflow-hidden rounded-xl border border-base-300 bg-neutral text-neutral-content shadow-2xl md:bottom-4 md:left-auto md:right-4 md:top-auto md:h-[min(720px,calc(100vh-2rem))] md:w-[min(960px,calc(100vw-6rem))]"
+      ? "call-dock-expanded fixed inset-x-2 bottom-[calc(var(--saib)+4rem)] top-2 z-popover flex flex-col overflow-hidden rounded-xl border border-base-300 bg-neutral text-neutral-content shadow-2xl md:bottom-4 md:left-auto md:right-4 md:top-auto md:h-[min(720px,calc(100dvh-2rem))] md:max-h-[calc(100dvh-2rem)] md:w-[min(960px,calc(100vw-6rem))]"
       : "fixed bottom-[calc(var(--saib)+4rem)] right-2 z-popover flex w-72 max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-xl border border-base-300 bg-neutral text-neutral-content shadow-2xl md:bottom-4 md:right-4"}>
     <div
       class="flex flex-wrap items-center gap-2 border-b border-white/10 bg-black/80 px-3 py-2 text-xs">
@@ -189,6 +248,15 @@
           class="btn btn-outline btn-xs border-white/25 text-white hover:bg-white/10"
           onclick={() => setDockedCallExpanded(true)}>
           Expand
+        </button>
+      {/if}
+      {#if canEndForEveryone && !call.endState}
+        <button
+          type="button"
+          class="btn btn-outline btn-xs border-error text-error hover:bg-error hover:text-error-content"
+          title="End the call for all participants"
+          onclick={() => void endForEveryone()}>
+          {confirmingEnd ? "Confirm end for everyone" : "End for everyone"}
         </button>
       {/if}
       <button type="button" class="btn btn-error btn-xs" onclick={leave}>Leave</button>

@@ -499,7 +499,9 @@ export const closeDockedCallFromOwner = (ownerId: string) => {
  * down: the dock shows why the End was not confirmed, with Retry and Leave.
  * Only pending/confirmed requests are deduplicated.
  */
-const END_CALL_CONFIRM_TIMEOUT_MS = 9_500
+// Long enough for HiveTalk's in-call End confirmation (shown when it does not trust the
+// embedding page) to be answered; the dock expands so that confirmation is visible.
+const END_CALL_CONFIRM_TIMEOUT_MS = 28_000
 
 export type DockedCallEndResult =
   | {
@@ -638,6 +640,7 @@ const postEndCall = (call: DockedCall): Promise<DockedCallEndResult> => {
     error: describeEndCallError("cancelled"),
   })
   setEndState(call.id, "pending")
+  setDockedCallExpanded(true)
 
   return new Promise(resolve => {
     endRequest = {
@@ -693,6 +696,34 @@ export const endDockedCallOnServer = async (
   }
 
   return postEndCall(current)
+}
+
+/** Whether the viewer may End the docked call for everyone (bridge-verified moderator). */
+export const isDockedCallModerator = async () => {
+  const call = get(dockedCall)
+  const runtime = runtimeContext
+  if (!call || !runtime) return false
+
+  return canExtensionViewerModerateCommunity(makeDockExtension(call, runtime))
+}
+
+/**
+ * "End for everyone" from the dock itself (host UI, the user's own click), for the
+ * docked call only and independent of whether the call widget is mounted. Goes
+ * through the same SFU-confirmed path; the moderator role is re-verified first.
+ */
+export const endDockedCallFromDock = async (): Promise<DockedCallEndResult> => {
+  const call = get(dockedCall)
+  const runtime = runtimeContext
+  if (!call || !runtime || call.status !== "active") return endNotAuthorized("not_joined")
+
+  return endDockedCallOnServer({
+    communityAddress: call.communityAddress,
+    widgetLineId: call.widgetLineId,
+    room: call.room,
+    startedAt: call.startedAt,
+    verifyModerator: () => canExtensionViewerModerateCommunity(makeDockExtension(call, runtime)),
+  })
 }
 
 /** Retry an unconfirmed End from the dock (the viewer must still moderate). */
