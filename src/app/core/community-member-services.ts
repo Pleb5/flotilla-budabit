@@ -86,16 +86,24 @@ const isExpiredHandler = (event: TrustedEvent, nowSeconds: number) => {
   return Number(tag[1]) <= nowSeconds
 }
 
-const stripControlChars = (value: string) =>
+const isBidiOrZeroWidth = (code: number) =>
+  (code >= 0x202a && code <= 0x202e) ||
+  (code >= 0x2066 && code <= 0x2069) ||
+  (code >= 0x200b && code <= 0x200f) ||
+  code === 0xfeff
+
+const stripUnsafeDisplayChars = (value: string) =>
   Array.from(value, character => {
     const code = character.codePointAt(0) ?? 0
-    return code <= 0x1f || (code >= 0x7f && code <= 0x9f) ? " " : character
+    if (isBidiOrZeroWidth(code)) return ""
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return " "
+    return character
   }).join("")
 
 const sanitizeDisplayText = (value: unknown, maxLength: number) => {
   if (typeof value !== "string") return ""
 
-  const normalized = stripControlChars(value).replace(/\s+/g, " ").trim()
+  const normalized = stripUnsafeDisplayChars(value).replace(/\s+/g, " ").trim()
   if (!normalized) return ""
 
   const chars = Array.from(normalized)
