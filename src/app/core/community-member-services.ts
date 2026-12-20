@@ -274,7 +274,8 @@ export const selectCommunityMemberServices = (
 
     let tombstone: number | undefined
     for (const del of authorDeletes) {
-      if (del.tags.some(tag => tag[0] === "a" && tag[1] === target.handler.address)) {
+      const aTags = del.tags.filter(tag => tag[0] === "a")
+      if (aTags.length === 1 && aTags[0].length === 2 && aTags[0][1] === target.handler.address) {
         if (tombstone === undefined || del.created_at > tombstone) {
           tombstone = del.created_at
         }
