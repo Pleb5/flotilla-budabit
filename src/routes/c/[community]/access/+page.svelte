@@ -33,6 +33,7 @@
   import Spinner from "@lib/components/Spinner.svelte"
   import CommunityMenuButton from "@app/components/CommunityMenuButton.svelte"
   import CommunityInviteModal from "@app/components/community/CommunityInviteModal.svelte"
+  import CommunityMemberServices from "@app/components/community/CommunityMemberServices.svelte"
   import ProfileDetail from "@app/components/ProfileDetail.svelte"
   import ProfileCircle from "@app/components/ProfileCircle.svelte"
   import ProfileLink from "@app/components/ProfileLink.svelte"
@@ -1270,6 +1271,7 @@
         Review your section permissions, submit membership requests, or browse current community
         members.
       </p>
+      <CommunityMemberServices definition={$activeExactCommunityDefinition} class="mt-3" />
     </div>
 
     {#if defaultJoin}

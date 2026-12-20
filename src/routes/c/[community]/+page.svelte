@@ -29,6 +29,7 @@
   import CommunityMenuButton from "@app/components/CommunityMenuButton.svelte"
   import CommunityStarButton from "@app/components/community/CommunityStarButton.svelte"
   import CommunityJoinStatus from "@app/components/community/CommunityJoinStatus.svelte"
+  import CommunityMemberServices from "@app/components/community/CommunityMemberServices.svelte"
   import CommunityShareButton from "@app/components/community/CommunityShareButton.svelte"
   import CommunityInviteModal from "@app/components/community/CommunityInviteModal.svelte"
   import PerformanceDiagnosticsStatus from "@app/components/PerformanceDiagnosticsStatus.svelte"
@@ -996,6 +997,7 @@
         <Content event={communityDescriptionEvent} showEntire />
       </div>
     {/if}
+    <CommunityMemberServices definition={routeCommunityDefinition} class="max-w-3xl" />
     {#if routeCommunityDefinition?.terms}
       <div class="flex flex-wrap justify-center gap-3">
         {#if routeCommunityDefinition?.terms}

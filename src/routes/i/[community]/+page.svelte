@@ -16,6 +16,7 @@
   import ProfileCircle from "@app/components/ProfileCircle.svelte"
   import ProfileName from "@app/components/ProfileName.svelte"
   import InviteOnboardingAuth from "@app/components/community/InviteOnboardingAuth.svelte"
+  import CommunityMemberServices from "@app/components/community/CommunityMemberServices.svelte"
   import CommunitySectionJoinForm from "@app/components/community/CommunitySectionJoinForm.svelte"
   import {
     getCommunityMemberRole,
@@ -278,6 +279,8 @@
                 <Content event={communityDescriptionEvent} showEntire />
               </div>
             {/if}
+
+            <CommunityMemberServices {definition} />
 
             {#if parsedInvite.inviterPubkey}
               <div
